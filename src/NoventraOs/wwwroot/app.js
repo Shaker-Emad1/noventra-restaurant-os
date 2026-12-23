@@ -604,7 +604,7 @@ VIEWS.shift = async (view) => {
           <td>#${num(s.id)}</td>
           <td>${esc(String(s.opened_at).slice(0, 16))}</td>
           <td>${s.closed_at ? esc(String(s.closed_at).slice(0, 16)) : '<span class="chip olive">مفتوحة</span>'}</td>
-          <td class="num">${money(s.total_sales)}</td>
+          <td class="num">${money(s.total_sales)}${(s.adjustments || 0) < 0 ? `<div class="adj-note">قبل التعديل: ${money(Number(s.total_sales) - Number(s.adjustments))}</div>` : ''}</td>
           <td class="num">${(s.adjustments || 0) < 0 ? '− ' + money(Math.abs(s.adjustments)) : '—'}</td>
           <td class="num">${num(s.orders_count)}</td>
           <td class="num">${s.expected_cash != null ? money(s.expected_cash) : '—'}</td>

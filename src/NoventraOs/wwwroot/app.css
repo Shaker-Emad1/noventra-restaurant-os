@@ -155,6 +155,7 @@ tbody tr:hover{background:rgba(232,195,158,.24)}
 .disc-row .input{width:100%;min-width:0;text-align:center;font-size:15px;padding:11px 10px}
 .disc-btns{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
 .disc-btns .btn{padding:10px 6px;white-space:nowrap;font-size:12.5px}
+.adj-note{font-size:10.5px;font-weight:800;opacity:.62;margin-top:2px;white-space:nowrap}
 .totals{padding-top:12px;font-size:15px;font-weight:800}
 .totals div{display:flex;justify-content:space-between;gap:12px;padding:4px 0}
 .totals .grand{font-size:27px;font-weight:900;border-top:2.5px solid rgba(51,35,26,.2);margin-top:8px;padding-top:10px;color:var(--wine)}
