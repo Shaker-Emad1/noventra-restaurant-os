@@ -79,7 +79,9 @@ api.MapGet("/bootstrap", () => Results.Json(new
     currency = "ج.م",
     service_rate = Num("service_rate"), tax_rate = Num("tax_rate"),
     categories = Db.Query("SELECT id,name,sort FROM categories ORDER BY sort,id"),
-    products = Db.Query(@"SELECT p.id,p.category_id,c.name AS category,p.name,p.price,p.cost,p.available,p.prep_minutes,p.sold,p.sort
+    products = Db.Query(@"SELECT p.id,p.category_id,c.name AS category,p.name,p.price,p.cost,p.available,p.prep_minutes,
+                          (SELECT COALESCE(SUM(i.qty),0) FROM order_items i JOIN orders o ON o.id=i.order_id
+                             WHERE i.product_id=p.id AND o.status IN ('paid','closed')) AS sold,p.sort
                           FROM products p JOIN categories c ON c.id=p.category_id ORDER BY p.sort,p.id"),
     tables = Db.Query("SELECT id,name,seats,zone,status FROM tables ORDER BY id"),
     employees = Db.Query("SELECT id,name,role,phone,active FROM employees ORDER BY id"),
@@ -211,6 +213,8 @@ api.MapPost("/orders/{id:long}/pay", async (long id, HttpContext ctx) =>
     Db.Insert("INSERT INTO payments(order_id,shift_id,method,amount,received,created_at) VALUES(@o,@s,@m,@a,@r,@now)",
         P(("@o", id), ("@s", shift?["id"]), ("@m", method), ("@a", total), ("@r", received), ("@now", Now())));
     Db.Exec("UPDATE orders SET status='paid', payment_method=@m, paid_at=@now WHERE id=@id", P(("@m", method), ("@now", Now()), ("@id", id)));
+    Db.Exec(@"UPDATE products SET sold = sold + COALESCE((SELECT SUM(qty) FROM order_items WHERE order_id=@id AND product_id=products.id),0)
+              WHERE id IN (SELECT product_id FROM order_items WHERE order_id=@id)", P(("@id", id)));
     var o2 = Db.One("SELECT table_id,type,customer_id FROM orders WHERE id=@id", P(("@id", id)));
     if (o2?["table_id"] is not null) Db.Exec("UPDATE tables SET status='cleaning' WHERE id=@id", P(("@id", o2["table_id"])));
     if (o2?["customer_id"] is not null)
