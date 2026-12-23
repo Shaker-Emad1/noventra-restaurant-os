@@ -45,6 +45,13 @@ CREATE INDEX IF NOT EXISTS ix_items_order ON order_items(order_id);");
 
         TryAlter(c, "ALTER TABLE order_items ADD COLUMN discount REAL DEFAULT 0");
         TryAlter(c, "ALTER TABLE orders ADD COLUMN refunded REAL DEFAULT 0");
+        // repair: cancelled orders that still carry a positive payment (partial pay then cancel)
+        // must not leave money in the drawer
+        TryAlter(c, @"INSERT INTO payments(order_id,shift_id,method,amount,received,created_at)
+            SELECT o.id, p.shift_id, p.method, -SUM(p.amount), 0, datetime('now','localtime')
+            FROM orders o JOIN payments p ON p.order_id=o.id
+            WHERE o.status='cancelled'
+            GROUP BY o.id HAVING SUM(p.amount) > 0.009");
         // repair: refund payments used to be booked on whichever shift was open at refund time.
         // A refund belongs to the shift that took the sale.
         TryAlter(c, "UPDATE payments SET shift_id=(SELECT o.shift_id FROM orders o WHERE o.id=payments.order_id) " +

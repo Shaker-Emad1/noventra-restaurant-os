@@ -127,7 +127,7 @@ window.addEventListener('hashchange', () => {
 });
 
 // ---------------- POS ----------------
-const posState = { orderId: null, order: null, type: 'dinein', tableId: null, cat: 0, q: '', method: 'cash', received: '' };
+const posState = { orderId: null, order: null, type: 'dinein', tableId: null, cat: 0, q: '', method: 'cash', received: '', payAmount: '' };
 
 VIEWS.pos = async (view) => {
   if (!BOOT) await refreshBoot();
@@ -248,11 +248,13 @@ VIEWS.pos = async (view) => {
         <div class="grand"><span>الإجمالي</span><span class="num">${money(o.total)} ج.م</span></div>
       </div>
       <div class="field"><label>خصم على الفاتورة (ج.م)</label>
-        <div class="row" style="gap:6px">
-          <input class="input" id="disc" inputmode="decimal" value="${o.discount ? money(o.discount) : ''}" placeholder="0" style="flex:1">
-          <button class="btn sm olive" id="disc-apply">تطبيق</button>
-          <button class="btn sm ghost-ink" data-discpct="10">10%</button>
-          <button class="btn sm ghost-ink" data-discpct="100">100%</button>
+        <div class="disc-row">
+          <input class="input" id="disc" inputmode="decimal" value="${o.discount ? money(o.discount) : ''}" placeholder="اكتب مبلغ الخصم">
+          <div class="disc-btns">
+            <button class="btn sm olive" id="disc-apply">تطبيق</button>
+            <button class="btn sm ghost-ink" data-discpct="10">10%</button>
+            <button class="btn sm ghost-ink" data-discpct="100">100%</button>
+          </div>
         </div>
       </div>
       <div class="pay-grid">
@@ -260,7 +262,7 @@ VIEWS.pos = async (view) => {
         <button class="pay ${posState.method === 'card' ? 'active' : ''}" data-method="card">كارت</button>
         <button class="pay ${posState.method === 'wallet' ? 'active' : ''}" data-method="wallet">محفظة</button>
       </div>
-      <div class="field"><label>المبلغ اللي هيتحصّل دلوقتي</label><input class="input" id="pay-amount" inputmode="decimal" value="${Math.round(due)}" placeholder="${Math.round(due)}"></div>
+      <div class="field"><label>المبلغ اللي هيتحصّل دلوقتي</label><input class="input" id="pay-amount" inputmode="decimal" value="${esc(posState.payAmount === '' ? Math.round(due) : posState.payAmount)}" placeholder="${Math.round(due)}"></div>
       <div class="field"><label>المستلم من العميل</label><input class="input" id="received" inputmode="decimal" value="${esc(posState.received)}" placeholder="${Math.round(due)}"></div>
       <div class="row" style="justify-content:space-between"><span class="hint muted">الباقي للعميل</span><b class="num" id="change">0</b></div>
       <div class="hint" id="pay-msg" style="color:var(--wine);font-weight:900;display:none"></div>
@@ -282,6 +284,7 @@ VIEWS.pos = async (view) => {
       const a = Math.max(0, Number(amt.value || 0));
       const v = Number(rec.value || 0);
       posState.received = rec.value;
+      posState.payAmount = amt.value;
       $('#change').textContent = v > a ? money(v - a) : '0';
       const lbl = $('#pay-lbl');
       if (lbl) lbl.textContent = money(a);
@@ -322,11 +325,12 @@ VIEWS.pos = async (view) => {
         posState.received = '';
         if (!r.complete) {
           toast(`اتحصّل ${Math.round(part)} ج.م · فاضل ${Math.round(r.remaining)} ج.م`);
+          posState.payAmount = '';
           await loadOrder();
           return;
         }
         toast(`تم الدفع · الباقي ${Math.round(r.change)} ج.م`);
-        posState.orderId = null; posState.order = null;
+        posState.orderId = null; posState.order = null; posState.payAmount = '';
         await refreshBoot(); drawGrid();
         view.querySelector('#pos-tables').innerHTML = BOOT.tables.map(t => `<button class="pill ${posState.tableId === t.id ? 'cream' : 'ghost'}" data-table="${t.id}" style="justify-content:center">${esc(t.name)} · ${num(t.seats)}</button>`).join('');
         drawCart();
@@ -344,6 +348,7 @@ VIEWS.pos = async (view) => {
   };
 
   async function openOrder() {
+    posState.payAmount = '';
     try {
       const r = await api('/orders', { method: 'POST', body: { type: posState.type, table_id: posState.type === 'dinein' ? posState.tableId : null } });
       posState.orderId = r.id;
@@ -594,18 +599,20 @@ VIEWS.shift = async (view) => {
     <div class="panel cream">
       <h2>${icon('orders')} آخر الورديات</h2>
       <div class="table-wrap"><table>
-        <thead><tr><th>الوردية</th><th>الفتح</th><th>القفل</th><th>مبيعات</th><th>طلبات</th><th>متوقع</th><th>الفعلي</th><th>الفرق</th></tr></thead>
+        <thead><tr><th>الوردية</th><th>الفتح</th><th>القفل</th><th>مبيعات</th><th>تعديلات</th><th>طلبات</th><th>متوقع</th><th>الفعلي</th><th>الفرق</th></tr></thead>
         <tbody>${shifts.map(s => `<tr>
           <td>#${num(s.id)}</td>
           <td>${esc(String(s.opened_at).slice(0, 16))}</td>
           <td>${s.closed_at ? esc(String(s.closed_at).slice(0, 16)) : '<span class="chip olive">مفتوحة</span>'}</td>
           <td class="num">${money(s.total_sales)}</td>
+          <td class="num">${(s.adjustments || 0) < 0 ? '− ' + money(Math.abs(s.adjustments)) : '—'}</td>
           <td class="num">${num(s.orders_count)}</td>
           <td class="num">${s.expected_cash != null ? money(s.expected_cash) : '—'}</td>
           <td class="num">${s.counted_cash != null ? money(s.counted_cash) : '—'}</td>
           <td class="num">${s.counted_cash != null && s.expected_cash != null ? money(s.counted_cash - s.expected_cash) : '—'}</td>
         </tr>`).join('')}</tbody>
       </table></div>
+      <p class="hint muted">الوردية المقفولة: المتوقع والفعلي بيتقفلوا وقت القفل ومش بيتغيروا بعدها. عمود «تعديلات» بيوضح استرجاعات اتعملت بعد القفل، والمبيعات المعروضة بعد التعديلات = المتوقع + التعديلات.</p>
     </div>`;
 
   if (open) {
@@ -941,7 +948,7 @@ VIEWS.cash = async (view) => {
       </div>
       <div class="panel sand">
         <h2>${icon('reports')} المصروفات</h2>
-        ${c.expenses.map(e => `<div class="row-card cream" style="margin-bottom:7px"><div class="grow"><b>${esc(e.category)}</b><p>${esc(e.note || '')} · ${esc(String(e.created_at).slice(0, 10))}</p></div><b class="num">${money(e.amount)}</b></div>`).join('') || `<div class="empty">مفيش مصروفات مسجلة.</div>`}
+        ${c.expenses.map(e => `<div class="row-card cream" style="margin-bottom:7px"><div class="grow"><b>${esc(e.category)}</b><p>${esc(e.note || '')} · ${esc(String(e.created_at).slice(0, 10))}</p></div><b class="num">${money(e.amount)}</b><button class="btn sm ghost-ink" data-delexp="${e.id}" style="margin-inline-start:8px">حذف</button></div>`).join('') || `<div class="empty">مفيش مصروفات مسجلة.</div>`}
       </div>
     </div>
     <div class="panel ${c.shift.status === 'closed' ? 'olive' : 'cream'}">
@@ -952,6 +959,11 @@ VIEWS.cash = async (view) => {
         : `المتوقع: <b class="num">${money(c.expected)}</b> ج.م · الكاش الفعلي بيتسجل وقت قفل الوردية`}</div>
       ${c.shift.status === 'open' ? `<button class="btn wine" style="margin-top:12px" id="c-close">اقفل الوردية وعدّل الفعلي</button>` : ''}
     </div>`;
+  $$('[data-delexp]').forEach(b => b.onclick = async () => {
+    if (!confirm('تحذف المصروف ده؟ هيتشال من الخزنة والتقارير كمان.')) return;
+    try { await api(`/expenses/${b.dataset.delexp}`, { method: 'DELETE' }); toast('اتحذف المصروف'); go('cash'); }
+    catch (e) { toast(e.message, true); }
+  });
   $$('[data-kind]').forEach(b => b.onclick = () => modal(`<h2>${b.dataset.kind === 'deposit' ? 'إيداع' : b.dataset.kind === 'withdraw' ? 'سحب' : 'مصروف'}</h2>
     <div class="field"><label>المبلغ</label><input class="input" id="mv-amount" inputmode="decimal" value="0"></div>
     <div class="field"><label>ملاحظة</label><input class="input" id="mv-note"></div>

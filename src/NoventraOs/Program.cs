@@ -337,9 +337,17 @@ api.MapPost("/orders/{id:long}/cancel", (long id) =>
     string st = Convert.ToString(o["status"]) ?? "";
     if (st is "paid" or "closed" or "refunded") return Results.Json(new { error = "الطلب مدفوع، اعمل استرجاع بدل الإلغاء" }, statusCode: 400);
     if (st == "cancelled") return Results.Json(new { error = "الطلب ملغي بالفعل" }, statusCode: 400);
+    // إلغاء طلب اتحصّل منه جزء: لازم نرجّع التحصيل في نفس الوردية، وإلا الكاش يفضل زايد في الدرج.
+    double paid = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM payments WHERE order_id=@id", P(("@id", id)));
+    if (paid > 0.009)
+    {
+        var last = Db.One("SELECT shift_id,method FROM payments WHERE order_id=@id AND amount>0 ORDER BY id DESC LIMIT 1", P(("@id", id)));
+        Db.Insert("INSERT INTO payments(order_id,shift_id,method,amount,received,created_at) VALUES(@o,@s,@m,@a,0,@now)",
+            P(("@o", id), ("@s", last?["shift_id"]), ("@m", last?["method"] ?? "cash"), ("@a", -paid), ("@now", Now())));
+    }
     Db.Exec("UPDATE orders SET status='cancelled' WHERE id=@id", P(("@id", id)));
     if (o?["table_id"] is not null) Db.Exec("UPDATE tables SET status='available' WHERE id=@id", P(("@id", o["table_id"])));
-    return Results.Json(new { ok = true });
+    return Results.Json(new { ok = true, reversed = Math.Max(0, paid) });
 });
 
 api.MapPost("/orders/{id:long}/transfer", async (long id, HttpContext ctx) =>
@@ -451,7 +459,9 @@ api.MapGet("/shifts", () => Results.Json(Db.Query(@"SELECT s.*,
     (SELECT COALESCE(SUM(amount),0) FROM cash_moves m WHERE m.shift_id=s.id AND m.kind='deposit') AS deposits,
     (SELECT COALESCE(SUM(amount),0) FROM cash_moves m WHERE m.shift_id=s.id AND m.kind='withdraw') AS withdrawals,
     (SELECT COALESCE(SUM(amount),0) FROM cash_moves m WHERE m.shift_id=s.id AND m.kind='expense') AS expenses,
-    (SELECT COUNT(*) FROM orders o WHERE o.shift_id=s.id AND o.status IN ('paid','closed')) AS orders_count
+    (SELECT COUNT(*) FROM orders o WHERE o.shift_id=s.id AND o.status IN ('paid','closed')) AS orders_count,
+    (SELECT COALESCE(SUM(p.amount),0) FROM payments p WHERE p.shift_id=s.id AND p.amount<0
+        AND (s.closed_at IS NULL OR p.created_at > s.closed_at)) AS adjustments
     FROM shifts s ORDER BY s.id DESC LIMIT 50")));
 
 api.MapGet("/shifts/current", () => Results.Json(Shift() ?? (object)new { none = true }));
@@ -517,6 +527,16 @@ api.MapGet("/cash", () =>
         moves = Db.Query("SELECT * FROM cash_moves WHERE shift_id=@id ORDER BY id DESC", P(("@id", id))),
         expenses = Db.Query("SELECT * FROM expenses ORDER BY id DESC LIMIT 40")
     });
+});
+
+api.MapDelete("/expenses/{id:long}", (long id) =>
+{
+    var e = Db.One("SELECT * FROM expenses WHERE id=@id", P(("@id", id)));
+    if (e is null) return Results.NotFound();
+    Db.Exec(@"DELETE FROM cash_moves WHERE shift_id IS @s AND kind='expense' AND ABS(amount-@a)<0.009 AND note IS @n",
+        P(("@s", e["shift_id"]), ("@a", e["amount"]), ("@n", e["note"] ?? "")));
+    Db.Exec("DELETE FROM expenses WHERE id=@id", P(("@id", id)));
+    return Results.Json(new { ok = true });
 });
 
 api.MapPost("/cash/move", async (HttpContext ctx) =>
