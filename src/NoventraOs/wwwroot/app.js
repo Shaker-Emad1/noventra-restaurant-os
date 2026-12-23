@@ -1128,6 +1128,31 @@ async function resetDemo(btn) {
 }
 const demoBtn = $('#demo-reset');
 if (demoBtn) demoBtn.onclick = () => resetDemo(demoBtn);
+// ---------------- tables: stack on phones ----------------
+// Each cell gets its column header as a label so the table can become a card list
+// under 760px without losing any column.
+function decorateTables(root = document) {
+  $$('table', root).forEach(t => {
+    const heads = $$('thead th', t).map(th => th.textContent.trim());
+    if (!heads.length) return;
+    $$('tbody tr', t).forEach(tr => {
+      $$('td', tr).forEach((td, i) => {
+        if (!td.dataset.label && heads[i]) td.dataset.label = heads[i];
+      });
+    });
+    t.classList.add('stack');
+  });
+}
+(() => {
+  const view = $('#view');
+  if (!view) return;
+  let queued = false;
+  new MutationObserver(() => {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; decorateTables(view); });
+  }).observe(view, { childList: true, subtree: true });
+})();
 
 // ---------------- boot ----------------
 (async () => {
