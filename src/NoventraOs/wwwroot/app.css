@@ -262,3 +262,13 @@ tbody tr:hover{background:rgba(232,195,158,.24)}
   .floor{grid-template-columns:repeat(2,minmax(0,1fr))}
   .modal{padding:16px}
 }
+
+/* sticky cart summary on phones */
+.mobile-cart{display:none}
+@media(max-width:760px){
+  .mobile-cart{position:fixed;bottom:calc(70px + env(safe-area-inset-bottom));inset-inline:10px;z-index:35;
+    background:var(--olive);color:var(--cream-pale);border-radius:16px;padding:9px 12px;box-shadow:var(--shadow);
+    align-items:center;justify-content:space-between;gap:10px}
+  .mobile-cart .mc-sum{font-weight:900;font-size:14.5px;white-space:nowrap}
+  .mobile-cart .mc-sum b{font-size:18px;color:var(--cream)}
+}

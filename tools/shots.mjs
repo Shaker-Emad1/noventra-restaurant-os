@@ -55,6 +55,10 @@ for (const route of routes) {
   const url = `${base}/#${route}`;
   await send('Page.navigate', { url });
   await sleep(2200);
+  if (process.env.SNIPPET) {
+    await send('Runtime.evaluate', { expression: process.env.SNIPPET, awaitPromise: true });
+    await sleep(1500);
+  }
   const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   if (!shot.result?.data) { console.log('FAIL', route, JSON.stringify(shot).slice(0, 200)); continue; }
   const file = path.join(outDir, `${route}-${width}.png`);

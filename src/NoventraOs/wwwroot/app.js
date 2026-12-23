@@ -147,6 +147,7 @@ VIEWS.pos = async (view) => {
           ${cats.map(c => `<button data-cat="${c.id}" class="${posState.cat === c.id ? 'active' : ''}">${esc(c.name)}</button>`).join('')}
         </div>
         <div class="prod-grid" id="pos-grid"></div>
+        <div class="mobile-cart" id="m-cart"></div>
       </div>
       <div class="pos-side grid" style="gap:13px">
         <div class="panel olive">
@@ -185,6 +186,15 @@ VIEWS.pos = async (view) => {
 
   const drawCart = async () => {
     const box = $('#cart');
+    const bar = $('#m-cart');
+    if (bar) {
+      if (posState.orderId && posState.order) {
+        const oo = posState.order, n = (oo.items || []).reduce((a, i) => a + i.qty, 0);
+        bar.innerHTML = `<span class="mc-sum"><b class="num">${money(oo.total)}</b> ج.م · ${num(n)} صنف</span><button class="btn wine sm" id="mc-go">الفاتورة</button>`;
+        $('#mc-go').onclick = () => box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        bar.style.display = 'flex';
+      } else { bar.innerHTML = ''; bar.style.display = 'none'; }
+    }
     if (!posState.orderId) {
       box.innerHTML = `
         <h2 style="font-size:22px">طلب جديد؟</h2>
