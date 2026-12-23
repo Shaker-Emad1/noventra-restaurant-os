@@ -401,7 +401,8 @@ const IMGS = {
   'أم علي': 'dessert', 'براوني بالشوكولاتة': 'brownie', 'بطاطس مقلية': 'fries', 'سلطة الموسم': 'salad',
   'حلقات بصل': 'onion-rings', 'شوربة عدس': 'soup'
 };
-function imgFor(name) { return '/img/' + (IMGS[name] || 'dish') + '.webp'; }
+const IMG_VER = '2';
+function imgFor(name) { return '/img/' + (IMGS[name] || 'dish') + '.webp?v=' + IMG_VER; }
 function tile(name, cat, cls) {
   return `<span class="${cls}" style="padding:0;overflow:hidden"><img src="${imgFor(name)}" alt="${esc(name)}" loading="lazy" decoding="async" width="600" height="432" style="width:100%;height:100%;object-fit:cover"></span>`;
 }
@@ -1094,6 +1095,8 @@ VIEWS.settings = async (view) => {
     <div class="panel olive">
       <h2>${icon('settings')} عن النظام</h2>
       <div class="hint">NOVENTRA Restaurant OS · نسخة 1.0 · قاعدة بيانات SQLite على السيرفر، البيانات بتتحفظ بعد كل عملية.</div>
+      <div class="hint" style="margin-top:12px;color:var(--muted-on-olive)">دي نسخة ديمو ببيانات عرض. قبل ما تعرضها على عميل، رجّعها لحالتها الأصلية بزرار واحد.</div>
+      <button class="btn sm cream" id="s-reset-demo" style="margin-top:12px">استعادة بيانات الديمو</button>
     </div>`;
   $('#s-save').onclick = async () => {
     await api('/settings', { method: 'POST', body: {
@@ -1104,7 +1107,27 @@ VIEWS.settings = async (view) => {
     } });
     await refreshBoot(); toast('الإعدادات اتحفظت');
   };
+  $('#s-reset-demo').onclick = (e) => resetDemo(e.currentTarget);
 };
+
+// ---------------- demo reset ----------------
+async function resetDemo(btn) {
+  if (!confirm('هيتم مسح أي تعديل اتعمل في الديمو (طلبات، فواتير، مخزون) وترجع بيانات العرض التجريبية زي أول مرة. نكمل؟')) return;
+  const label = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'بيسترجع…'; }
+  try {
+    await api('/demo/reset', { method: 'POST', body: { confirm: 'reset-demo' } });
+    toast('بيانات الديمو رجعت زي أول مرة');
+    await refreshBoot();
+    go(CURRENT);
+  } catch (e) {
+    toast(e.message, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+const demoBtn = $('#demo-reset');
+if (demoBtn) demoBtn.onclick = () => resetDemo(demoBtn);
 
 // ---------------- boot ----------------
 (async () => {

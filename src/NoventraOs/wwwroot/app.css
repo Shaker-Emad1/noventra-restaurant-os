@@ -55,6 +55,18 @@ svg.i{width:24px;height:24px;stroke-width:2;flex:0 0 auto}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 .view{padding:24px 26px 60px;display:grid;gap:18px;align-content:start}
 
+/* ---------- demo strip ---------- */
+.demo-strip{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:9px 26px;
+  background:var(--olive-deep);color:var(--cream-pale);border-bottom:1px solid rgba(232,195,158,.22)}
+.demo-badge{background:var(--cream);color:var(--olive-deep);border-radius:999px;padding:3px 11px;
+  font-weight:900;font-size:12px;letter-spacing:.04em;flex:0 0 auto}
+.demo-txt{font-size:13.5px;font-weight:800;line-height:1.5;color:var(--muted-on-olive);flex:1;min-width:180px}
+.demo-reset{flex:0 0 auto;font-size:13px;font-weight:900;color:var(--cream);border:1.5px solid rgba(232,195,158,.45);
+  border-radius:999px;padding:5px 13px;transition:.2s var(--ease)}
+.demo-reset:hover{background:rgba(232,195,158,.16);border-color:var(--cream)}
+.demo-reset[disabled]{opacity:.55;cursor:default}
+@media(max-width:900px){.demo-strip{padding:8px 14px;gap:8px}.demo-txt{font-size:12.5px;min-width:0;flex:1 1 100%;order:3}}
+
 /* ---------- primitives ---------- */
 .panel{border-radius:26px;padding:22px;box-shadow:var(--shadow-sm);container-type:inline-size}
 .panel.cream{background:var(--cream-pale);color:var(--ink)}

@@ -763,6 +763,32 @@ api.MapPost("/settings", async (HttpContext ctx) =>
     return Results.Json(new { ok = true });
 });
 
+// ---------- demo mode ----------
+// إعادة الديمو لحالة البيانات التجريبية النضيفة. POST + confirm عشان مايتشغلش بالغلط
+// من زائر أو من crawler، وبيرجّع عدّادات عشان اللي بينده يتأكد إن الريسِت اتنفذ.
+api.MapPost("/demo/reset", async (HttpContext ctx) =>
+{
+    string confirm = "";
+    try
+    {
+        var b = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
+        if (b.ValueKind == JsonValueKind.Object && b.TryGetProperty("confirm", out var c)) confirm = c.GetString() ?? "";
+    }
+    catch { }
+    if (confirm != "reset-demo")
+        return Results.Json(new { error = "محتاج تأكيد: {\"confirm\":\"reset-demo\"}" }, statusCode: 400);
+    Db.Reset(dbPath);
+    return Results.Json(new
+    {
+        ok = true,
+        at = Now(),
+        products = Db.Scalar("SELECT COUNT(*) FROM products"),
+        tables = Db.Scalar("SELECT COUNT(*) FROM tables"),
+        orders = Db.Scalar("SELECT COUNT(*) FROM orders"),
+        customers = Db.Scalar("SELECT COUNT(*) FROM customers")
+    });
+});
+
 api.MapPost("/demo/seed-today", () =>
 {
     // fills earlier hours of today with realistic paid orders so charts and reports have shape

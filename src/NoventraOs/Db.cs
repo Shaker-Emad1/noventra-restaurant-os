@@ -84,6 +84,23 @@ CREATE INDEX IF NOT EXISTS ix_items_order ON order_items(order_id);");
         if (Scalar(c, "SELECT COUNT(*) FROM settings") == 0) Seed(c);
     }
 
+    // يرجّع قاعدة البيانات لحالة الديمو النضيفة: يفضّي كل الجداول ويزرع من الأول.
+    // البيانات التجريبية اللي Seed بيعملها (منيو، طاولات، فريق، عملاء، مخزون، 14 يوم مبيعات) هي اللي بترجع.
+    public static void Reset(string path)
+    {
+        _path = path;
+        using var c = Open();
+        var tables = new[]
+        {
+            "refunds", "stock_moves", "product_stock", "payments", "order_items", "orders",
+            "cash_moves", "expenses", "loyalty", "inventory", "customers", "employees",
+            "tables", "products", "categories", "shifts", "settings"
+        };
+        foreach (var t in tables) Exec(c, "DELETE FROM " + t);
+        TryAlter(c, "DELETE FROM sqlite_sequence");
+        Seed(c);
+    }
+
     static void TryAlter(SqliteConnection c, string sql)
     {
         try { Exec(c, sql); } catch { }
@@ -155,9 +172,9 @@ CREATE INDEX IF NOT EXISTS ix_items_order ON order_items(order_id);");
         foreach (var (n, s, z) in zones) Exec(c, $"INSERT INTO tables(name,seats,zone,status) VALUES('{n}',{s},'{z}','available')");
 
         var staff = new (string, string, string, double, string)[] {
-            ("شاكر عماد","مالك","01000000001",0,"صباحي"),("مريم سامي","كاشير","01000000002",7500,"صباحي"),
-            ("أحمد فتحي","شيف","01000000003",11000,"صباحي"),("هدى كامل","ويتر","01000000004",6000,"مسائي"),
-            ("يوسف ناصر","دليفري","01000000005",5500,"مسائي"),("سلمى عبد الله","محاسب","01000000006",9000,"صباحي") };
+            ("شاكر عماد","مالك","0100 274 5931",0,"صباحي"),("مريم سامي","كاشير","0114 883 6270",7500,"صباحي"),
+            ("أحمد فتحي","شيف","0122 519 4408",11000,"صباحي"),("هدى كامل","ويتر","0106 337 9812",6000,"مسائي"),
+            ("يوسف ناصر","دليفري","0128 741 5506",5500,"مسائي"),("كريم مصطفى","دليفري","0109 442 7731",5500,"مسائي"),("محمود عز","دليفري","0127 336 1194",5500,"صباحي"),("سلمى عبد الله","محاسب","0111 902 4377",9000,"صباحي") };
         foreach (var (n, r, ph, sal, sh) in staff)
             Exec(c, $"INSERT INTO employees(name,role,phone,active,salary,shift_name) VALUES('{n}','{r}','{ph}',1,{sal},'{sh}')");
 
@@ -201,6 +218,14 @@ CREATE INDEX IF NOT EXISTS ix_items_order ON order_items(order_id);");
 
         // historical paid orders over the last 14 days so reports and cash tell a story
         var rnd = new Random(20261223);
+        var addresses = new[] {
+            "شارع الهرم، عمارة 12", "فيصل، برج النخيل، الدور 3", "الدقي، شارع التحرير 44",
+            "المهندسين، شارع جامعة الدول 8", "الهرم، شارع الملك فيصل 120", "العجوزة، شارع النيل 21",
+            "إمبابة، شارع الوحدة 7", "الطالبية، شارع العشرين 33"
+        };
+        var deliveryZones = new[] { "الهرم", "فيصل", "الدقي", "المهندسين", "العجوزة", "إمبابة" };
+        var fees = new[] { 20, 25, 30, 35 };
+        var driverIds = Query(c, "SELECT id FROM employees WHERE role='دليفري'").Select(r => Convert.ToInt64(r["id"])).ToArray();
         var productRows = Query(c, "SELECT id,name,price,cost FROM products");
         var customerIds = Query(c, "SELECT id FROM customers").Select(r => Convert.ToInt64(r["id"])).ToArray();
         var tableIds = Query(c, "SELECT id FROM tables").Select(r => Convert.ToInt64(r["id"])).ToArray();
@@ -233,9 +258,14 @@ CREATE INDEX IF NOT EXISTS ix_items_order ON order_items(order_id);");
                 double total = Math.Round(subtotal + service + tax, 2);
                 long number = 1001 + Scalar(c, "SELECT COUNT(*) FROM orders");
                 string stamp = at.ToString("yyyy-MM-dd HH:mm:ss");
-                Exec(c, $@"INSERT INTO orders(number,type,status,table_id,customer_id,created_at,sent_at,paid_at,closed_at,subtotal,discount,service,tax,total,payment_method,notes,delivery_address,delivery_zone,delivery_fee,delivery_status)
+                bool isDelivery = type == "delivery";
+                string addr = isDelivery ? addresses[rnd.Next(addresses.Length)] : null;
+                string zone = isDelivery ? deliveryZones[rnd.Next(deliveryZones.Length)] : null;
+                int fee = isDelivery ? fees[rnd.Next(fees.Length)] : 0;
+                string driver = isDelivery && driverIds.Length > 0 ? driverIds[rnd.Next(driverIds.Length)].ToString() : "NULL";
+                Exec(c, $@"INSERT INTO orders(number,type,status,table_id,customer_id,created_at,sent_at,paid_at,closed_at,subtotal,discount,service,tax,total,payment_method,notes,delivery_address,delivery_zone,delivery_fee,delivery_status,driver_id)
                     VALUES({number},'{type}','closed',{(tableId?.ToString() ?? "NULL")},{(custId?.ToString() ?? "NULL")},'{stamp}','{stamp}','{stamp}','{stamp}',{subtotal},0,{service},{tax},{total},'{methods[rnd.Next(methods.Length)]}','',
-                    {(type == "delivery" ? "'شارع الهرم، عمارة 12'" : "NULL")},{(type == "delivery" ? "'الهرم'" : "NULL")},{(type == "delivery" ? "25" : "0")},{(type == "delivery" ? "'تم التسليم'" : "NULL")})");
+                    {(isDelivery ? "'" + addr + "'" : "NULL")},{(isDelivery ? "'" + zone + "'" : "NULL")},{(isDelivery ? fee.ToString() : "0")},{(isDelivery ? "'تم التسليم'" : "NULL")},{driver})");
                 long orderId = Scalar(c, "SELECT last_insert_rowid()");
                 foreach (var it in items)
                     Exec(c, $"INSERT INTO order_items(order_id,product_id,name,qty,unit_price,cost,notes,status) VALUES({orderId},{it.id},'{it.name}',{it.qty},{it.price},{it.cost},'','served')");
