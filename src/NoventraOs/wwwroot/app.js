@@ -254,6 +254,7 @@ VIEWS.pos = async (view) => {
         <button class="btn cream" id="hold">علّق الطلب</button>
       </div>
       <button class="btn wine block big" id="pay-now" ${items.length ? '' : 'disabled'}>ادفع دلوقتي · ${money(o.total)}</button>
+      ${(o.paid || 0) > 0 ? `<div class="hint muted">مدفوع جزئيًا: ${money(o.paid)} من ${money(o.total)} · المتبقي ${money(o.total - o.paid)}</div>` : ''}
       <button class="btn sm ghost-ink" id="cancel-order">إلغاء الطلب</button>`;
 
     $$('#cart [data-method]').forEach(b => b.onclick = () => { posState.method = b.dataset.method; drawCart(); });
@@ -470,12 +471,17 @@ async function modalOrder(id) {
   const o = await api(`/orders/${id}`);
   modal(`<h2>طلب #${num(o.number)}</h2>
     <div class="row"><span class="chip olive">${statusLabel(o.status)}</span><span class="chip soft">${typeLabel(o.type)}</span>${o.table_name ? `<span class="chip soft">${esc(o.table_name)}</span>` : ''}</div>
-    <div class="receipt-lines">${(o.items || []).map(i => `<div class="rline"><div class="grow"><b>${esc(i.name)}</b><span class="unit">${money(i.unit_price)} ج.م × ${num(i.qty)}</span></div><span class="amt">${money(i.qty * i.unit_price)}</span></div>`).join('')}</div>
-    <div class="totals"><div class="grand"><span>الإجمالي</span><span class="num">${money(o.total)} ج.م</span></div></div>
+    <div class="receipt-lines">${(o.items || []).map(i => `<div class="rline"><div class="grow"><b>${esc(i.name)}</b><span class="unit">${money(i.unit_price)} ج.م × ${num(i.qty)}</span></div><span class="amt">${money(i.qty * i.unit_price)} ج.م</span></div>`).join('')}</div>
+    <div class="totals">
+      <div><span>المدفوع</span><span class="num">${money(o.paid || 0)} ج.م</span></div>
+      ${(o.refunded || 0) > 0 ? `<div><span>المسترجع</span><span class="num">${money(o.refunded)} ج.م</span></div>` : ''}
+      <div class="grand"><span>الإجمالي</span><span class="num">${money(o.total)} ج.م</span></div>
+    </div>
     <div class="grid g2" style="gap:8px">
       <button class="btn olive" id="o-kitchen" ${o.status === 'open' ? '' : 'disabled'}>ابعت للمطبخ</button>
-      <button class="btn wine" id="o-pay">ادفع</button>
+      <button class="btn wine" id="o-pay" ${['paid','closed','refunded'].includes(o.status) ? 'disabled' : ''}>ادفع</button>
     </div>
+    ${['paid','closed','refunded'].includes(o.status) && (o.total - (o.refunded || 0)) > 0 ? `<button class="btn cream" id="o-refund">استرجاع مبلغ</button>` : ''}
     <button class="btn cream" id="o-pos">افتح في نقطة البيع</button>`, (m) => {
     $('#o-kitchen', m).onclick = async () => { await api(`/orders/${id}/send`, { method: 'POST' }); closeModal(); go('floor'); toast('راح المطبخ'); };
     $('#o-pay', m).onclick = async () => {
@@ -483,6 +489,22 @@ async function modalOrder(id) {
       catch (e) { toast(e.message, true); }
     };
     $('#o-pos', m).onclick = () => { closeModal(); posState.orderId = id; location.hash = '#pos'; setTimeout(() => go('pos'), 30); };
+    const rb = $('#o-refund', m);
+    if (rb) rb.onclick = () => {
+      const left = Math.round(o.total - (o.refunded || 0));
+      modal(`<h2>استرجاع من طلب #${num(o.number)}</h2>
+        <p class="hint muted">المتبقي القابل للاسترجاع: ${money(left)} ج.م</p>
+        <div class="field"><label>المبلغ</label><input class="input" id="rf-amount" inputmode="decimal" value="${left}"></div>
+        <div class="field"><label>السبب</label><input class="input" id="rf-note" placeholder="مثال: صنف غلط"></div>
+        <button class="btn wine block" id="rf-go">تأكيد الاسترجاع</button>`, (mm) => {
+        $('#rf-go', mm).onclick = async () => {
+          try {
+            const r = await api(`/orders/${id}/refund`, { method: 'POST', body: { amount: Number($('#rf-amount', mm).value), note: $('#rf-note', mm).value } });
+            closeModal(); toast(r.full ? 'اتسترجع بالكامل' : 'اتسجّل استرجاع ' + Math.round(r.refunded) + ' ج.م'); go(CURRENT);
+          } catch (e) { toast(e.message, true); }
+        };
+      });
+    };
   });
 }
 

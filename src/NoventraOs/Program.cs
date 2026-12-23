@@ -116,6 +116,7 @@ api.MapGet("/orders/{id:long}", (long id) =>
         LEFT JOIN tables t ON t.id=o.table_id LEFT JOIN customers c ON c.id=o.customer_id WHERE o.id=@id", P(("@id", id)));
     if (o is null) return Results.NotFound();
     o["items"] = Db.Query(@"SELECT i.*,p.name AS product_name FROM order_items i LEFT JOIN products p ON p.id=i.product_id WHERE i.order_id=@id ORDER BY i.id", P(("@id", id)));
+    o["paid"] = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM payments WHERE order_id=@id AND amount > 0", P(("@id", id)));
     o["payments"] = Db.Query("SELECT * FROM payments WHERE order_id=@id ORDER BY id", P(("@id", id)));
     return Results.Json(o);
 });
