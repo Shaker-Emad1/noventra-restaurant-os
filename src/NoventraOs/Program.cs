@@ -129,6 +129,12 @@ api.MapPost("/orders", async (HttpContext ctx) =>
     string notes = b.TryGetProperty("notes", out var nb) ? nb.GetString() ?? "" : "";
     var shift = Shift();
     if (shift is null) return Results.Json(new { error = "لازم تفتح وردية الأول" }, statusCode: 400);
+    if (type != "dinein" && type != "takeaway" && type != "delivery") return Results.Json(new { error = "نوع طلب غير معروف" }, statusCode: 400);
+    if (tableId is not null)
+    {
+        long busy = Db.Scalar("SELECT COUNT(*) FROM orders WHERE table_id=@t AND status IN ('open','sent','ready','served')", P(("@t", tableId)));
+        if (busy > 0) return Results.Json(new { error = "الطاولة مشغولة بطلب مفتوح" }, statusCode: 400);
+    }
     long number = 1001 + Db.Scalar("SELECT COUNT(*) FROM orders");
     long id = Db.Insert(@"INSERT INTO orders(number,type,status,table_id,customer_id,created_at,notes,shift_id,subtotal,discount,service,tax,total)
         VALUES(@n,@t,'open',@tb,@c,@now,@no,@sh,0,0,0,0,0)",
@@ -146,6 +152,8 @@ api.MapPost("/orders/{id:long}/items", async (long id, HttpContext ctx) =>
     var prod = Db.One("SELECT id,name,price,cost,available FROM products WHERE id=@id", P(("@id", productId)));
     if (prod is null) return Results.BadRequest(new { error = "الصنف غير موجود" });
     if (Convert.ToInt64(prod["available"]) == 0) return Results.Json(new { error = "الصنف خلص" }, statusCode: 400);
+    var shortage = StockShortage(productId, qty);
+    if (shortage is not null) return Results.Json(new { error = shortage }, statusCode: 400);
     var existing = Db.One("SELECT id,qty FROM order_items WHERE order_id=@o AND product_id=@p AND status='new' AND notes=@n",
         P(("@o", id), ("@p", productId), ("@n", notes)));
     if (existing is not null)
@@ -168,6 +176,15 @@ api.MapPatch("/orders/{id:long}/items/{itemId:long}", async (long id, long itemI
     }
     if (b.TryGetProperty("notes", out var n))
         Db.Exec("UPDATE order_items SET notes=@n WHERE id=@id AND order_id=@o", P(("@n", n.GetString() ?? ""), ("@id", itemId), ("@o", id)));
+    if (b.TryGetProperty("discount", out var dv))
+    {
+        var it = Db.One("SELECT qty,unit_price FROM order_items WHERE id=@id AND order_id=@o", P(("@id", itemId), ("@o", id)));
+        if (it is null) return Results.NotFound();
+        double lineTotal = Convert.ToDouble(it["qty"]) * Convert.ToDouble(it["unit_price"]);
+        double d = Math.Max(0, dv.GetDouble());
+        if (d > lineTotal) return Results.Json(new { error = "الخصم أكبر من قيمة الصنف" }, statusCode: 400);
+        Db.Exec("UPDATE order_items SET discount=@d WHERE id=@id AND order_id=@o", P(("@d", d), ("@id", itemId), ("@o", id)));
+    }
     Recalc(id);
     return Results.Json(new { ok = true });
 });
@@ -182,7 +199,10 @@ api.MapPost("/orders/{id:long}/discount", async (long id, HttpContext ctx) =>
 {
     var b = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
     double d = b.TryGetProperty("discount", out var v) ? v.GetDouble() : 0;
-    Db.Exec("UPDATE orders SET discount=@d WHERE id=@id", P(("@d", Math.Max(0, d)), ("@id", id)));
+    double itemsTotal = Db.ScalarDouble("SELECT COALESCE(SUM(qty*unit_price - COALESCE(discount,0)),0) FROM order_items WHERE order_id=@id", P(("@id", id)));
+    if (d < 0) return Results.Json(new { error = "الخصم لا يكون سالب" }, statusCode: 400);
+    if (d >= itemsTotal) return Results.Json(new { error = "الخصم لازم يقل عن مجموع الأصناف" }, statusCode: 400);
+    Db.Exec("UPDATE orders SET discount=@d WHERE id=@id", P(("@d", d), ("@id", id)));
     Recalc(id);
     return Results.Json(new { ok = true });
 });
@@ -201,31 +221,78 @@ api.MapPost("/orders/{id:long}/pay", async (long id, HttpContext ctx) =>
 {
     var b = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
     string method = b.TryGetProperty("method", out var m) ? m.GetString() ?? "cash" : "cash";
-    double received = b.TryGetProperty("received", out var r) ? r.GetDouble() : 0;
+    if (method != "cash" && method != "card" && method != "wallet")
+        return Results.Json(new { error = "طريقة دفع غير معروفة" }, statusCode: 400);
     var o = Db.One("SELECT * FROM orders WHERE id=@id", P(("@id", id)));
     if (o is null) return Results.NotFound();
-    if (Convert.ToString(o["status"]) == "paid" || Convert.ToString(o["status"]) == "closed")
-        return Results.Json(new { error = "الطلب متحاسب قبل كده" }, statusCode: 400);
-    double total = Convert.ToDouble(o["total"]);
-    if (method == "cash" && received > 0 && received < total)
-        return Results.Json(new { error = "المبلغ المستلم أقل من الإجمالي" }, statusCode: 400);
+    string st = Convert.ToString(o["status"]) ?? "";
+    if (st is "paid" or "closed" or "refunded") return Results.Json(new { error = "الطلب متحاسب قبل كده" }, statusCode: 400);
+    if (st == "cancelled") return Results.Json(new { error = "الطلب ملغي" }, statusCode: 400);
     var shift = Shift();
+    if (shift is null) return Results.Json(new { error = "لازم تفتح وردية قبل التحصيل" }, statusCode: 400);
+    double total = Convert.ToDouble(o["total"]);
+    if (total <= 0) return Results.Json(new { error = "إجمالي الطلب صفر" }, statusCode: 400);
+    double alreadyPaid = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM payments WHERE order_id=@id AND amount > 0", P(("@id", id)));
+    double remaining = Math.Round(total - alreadyPaid, 2);
+    if (remaining <= 0.009) return Results.Json(new { error = "الطلب متحاسب بالكامل" }, statusCode: 400);
+    double amount = b.TryGetProperty("amount", out var av) && av.ValueKind == JsonValueKind.Number ? Math.Round(av.GetDouble(), 2) : remaining;
+    if (amount <= 0) return Results.Json(new { error = "المبلغ لازم يكون أكبر من صفر" }, statusCode: 400);
+    if (amount > remaining + 0.009) return Results.Json(new { error = "المبلغ أكبر من المتبقي" }, statusCode: 400);
+    double received = b.TryGetProperty("received", out var rv) && rv.ValueKind == JsonValueKind.Number ? rv.GetDouble() : 0;
+    if (method == "cash" && received > 0 && received + 0.009 < amount)
+        return Results.Json(new { error = "المستلم أقل من المطلوب" }, statusCode: 400);
     Db.Insert("INSERT INTO payments(order_id,shift_id,method,amount,received,created_at) VALUES(@o,@s,@m,@a,@r,@now)",
-        P(("@o", id), ("@s", shift?["id"]), ("@m", method), ("@a", total), ("@r", received), ("@now", Now())));
-    Db.Exec("UPDATE orders SET status='paid', payment_method=@m, paid_at=@now WHERE id=@id", P(("@m", method), ("@now", Now()), ("@id", id)));
-    Db.Exec(@"UPDATE products SET sold = sold + COALESCE((SELECT SUM(qty) FROM order_items WHERE order_id=@id AND product_id=products.id),0)
-              WHERE id IN (SELECT product_id FROM order_items WHERE order_id=@id)", P(("@id", id)));
-    var o2 = Db.One("SELECT table_id,type,customer_id FROM orders WHERE id=@id", P(("@id", id)));
-    if (o2?["table_id"] is not null) Db.Exec("UPDATE tables SET status='cleaning' WHERE id=@id", P(("@id", o2["table_id"])));
-    if (o2?["customer_id"] is not null)
+        P(("@o", id), ("@s", shift["id"]), ("@m", method), ("@a", amount), ("@r", received), ("@now", Now())));
+    double paid = alreadyPaid + amount;
+    double change = 0;
+    bool complete = paid >= total - 0.009;
+    if (complete)
     {
-        long cid = Convert.ToInt64(o2["customer_id"]);
-        Db.Exec("UPDATE customers SET visits=visits+1, total_spent=total_spent+@t, points=points+@p WHERE id=@id",
-            P(("@t", total), ("@p", Math.Floor(total / 10)), ("@id", cid)));
-        Db.Insert("INSERT INTO loyalty(customer_id,kind,points,note,created_at) VALUES(@c,'earn',@p,'نقاط من طلب',@now)",
-            P(("@c", cid), ("@p", Math.Floor(total / 10)), ("@now", Now())));
+        Db.Exec("UPDATE orders SET status='paid', payment_method=@m, paid_at=@now WHERE id=@id", P(("@m", method), ("@now", Now()), ("@id", id)));
+        double cashIn = Db.ScalarDouble("SELECT COALESCE(SUM(received),0) FROM payments WHERE order_id=@id AND method='cash'", P(("@id", id)));
+        change = Math.Max(0, Math.Round(cashIn - total, 2));
+        DeductStock(id, Convert.ToInt64(o["number"]));
+        if (o["table_id"] is not null) Db.Exec("UPDATE tables SET status='cleaning' WHERE id=@id", P(("@id", o["table_id"])));
+        if (o["customer_id"] is not null)
+        {
+            long cid = Convert.ToInt64(o["customer_id"]);
+            Db.Exec("UPDATE customers SET visits=visits+1, total_spent=total_spent+@t, points=points+@p WHERE id=@id",
+                P(("@t", total), ("@p", Math.Floor(total / 10)), ("@id", cid)));
+            Db.Insert("INSERT INTO loyalty(customer_id,kind,points,note,created_at) VALUES(@c,'earn',@p,'نقاط من طلب',@now)",
+                P(("@c", cid), ("@p", Math.Floor(total / 10)), ("@now", Now())));
+        }
     }
-    return Results.Json(new { ok = true, total, change = Math.Max(0, received - total) });
+    return Results.Json(new { ok = true, paid, remaining = Math.Max(0, Math.Round(total - paid, 2)), change, total, complete });
+});
+
+api.MapPost("/orders/{id:long}/refund", async (long id, HttpContext ctx) =>
+{
+    var b = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
+    var o = Db.One("SELECT * FROM orders WHERE id=@id", P(("@id", id)));
+    if (o is null) return Results.NotFound();
+    string st = Convert.ToString(o["status"]) ?? "";
+    if (st is not ("paid" or "closed" or "refunded")) return Results.Json(new { error = "الاسترجاع على طلب مدفوع بس" }, statusCode: 400);
+    double total = Convert.ToDouble(o["total"]);
+    double refunded = Convert.ToDouble(o["refunded"]);
+    double left = Math.Round(total - refunded, 2);
+    if (left <= 0.009) return Results.Json(new { error = "الطلب مسترجع بالكامل" }, statusCode: 400);
+    double amount = b.TryGetProperty("amount", out var av) && av.ValueKind == JsonValueKind.Number ? Math.Round(av.GetDouble(), 2) : left;
+    if (amount <= 0) return Results.Json(new { error = "مبلغ الاسترجاع لازم يكون أكبر من صفر" }, statusCode: 400);
+    if (amount > left + 0.009) return Results.Json(new { error = "مبلغ الاسترجاع أكبر من المتبقي" }, statusCode: 400);
+    string note = b.TryGetProperty("note", out var nv) ? nv.GetString() ?? "" : "";
+    var shift = Shift();
+    string method = Db.One("SELECT method FROM payments WHERE order_id=@id AND amount > 0 ORDER BY id DESC LIMIT 1", P(("@id", id)))?["method"]?.ToString() ?? "cash";
+    Db.Insert("INSERT INTO refunds(order_id,amount,note,created_at) VALUES(@o,@a,@n,@now)", P(("@o", id), ("@a", amount), ("@n", note), ("@now", Now())));
+    Db.Insert("INSERT INTO payments(order_id,shift_id,method,amount,received,created_at) VALUES(@o,@s,@m,@a,0,@now)",
+        P(("@o", id), ("@s", shift?["id"]), ("@m", method), ("@a", -amount), ("@now", Now())));
+    Db.Exec("UPDATE orders SET refunded=refunded+@a WHERE id=@id", P(("@a", amount), ("@id", id)));
+    bool full = amount >= left - 0.009;
+    if (full)
+    {
+        Db.Exec("UPDATE orders SET status='refunded' WHERE id=@id", P(("@id", id)));
+        RestoreStock(id, Convert.ToInt64(o["number"]));
+    }
+    return Results.Json(new { ok = true, refunded = refunded + amount, remaining = Math.Max(0, Math.Round(total - refunded - amount, 2)), full });
 });
 
 api.MapPost("/orders/{id:long}/close", (long id) =>
@@ -236,7 +303,11 @@ api.MapPost("/orders/{id:long}/close", (long id) =>
 
 api.MapPost("/orders/{id:long}/cancel", (long id) =>
 {
-    var o = Db.One("SELECT table_id FROM orders WHERE id=@id", P(("@id", id)));
+    var o = Db.One("SELECT table_id,status FROM orders WHERE id=@id", P(("@id", id)));
+    if (o is null) return Results.NotFound();
+    string st = Convert.ToString(o["status"]) ?? "";
+    if (st is "paid" or "closed" or "refunded") return Results.Json(new { error = "الطلب مدفوع، اعمل استرجاع بدل الإلغاء" }, statusCode: 400);
+    if (st == "cancelled") return Results.Json(new { error = "الطلب ملغي بالفعل" }, statusCode: 400);
     Db.Exec("UPDATE orders SET status='cancelled' WHERE id=@id", P(("@id", id)));
     if (o?["table_id"] is not null) Db.Exec("UPDATE tables SET status='available' WHERE id=@id", P(("@id", o["table_id"])));
     return Results.Json(new { ok = true });
@@ -251,6 +322,25 @@ api.MapPost("/orders/{id:long}/transfer", async (long id, HttpContext ctx) =>
     Db.Exec("UPDATE orders SET table_id=@t, type='dinein' WHERE id=@id", P(("@t", tableId), ("@id", id)));
     Db.Exec("UPDATE tables SET status='occupied' WHERE id=@t", P(("@t", tableId)));
     return Results.Json(new { ok = true });
+});
+
+api.MapPost("/orders/{id:long}/merge", async (long id, HttpContext ctx) =>
+{
+    var b = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
+    if (!b.TryGetProperty("from_order_id", out var fv)) return Results.Json(new { error = "محتاج رقم الطلب اللي هيتدمج" }, statusCode: 400);
+    long fromId = fv.GetInt64();
+    if (fromId == id) return Results.Json(new { error = "مش ممكن تدمج الطلب في نفسه" }, statusCode: 400);
+    var src = Db.One("SELECT * FROM orders WHERE id=@id", P(("@id", fromId)));
+    var dst = Db.One("SELECT * FROM orders WHERE id=@id", P(("@id", id)));
+    if (src is null || dst is null) return Results.NotFound();
+    string ss = Convert.ToString(src["status"]) ?? "", ds = Convert.ToString(dst["status"]) ?? "";
+    if (ss is "paid" or "closed" or "refunded" or "cancelled") return Results.Json(new { error = "الطلب المصدر مقفول" }, statusCode: 400);
+    if (ds is "paid" or "closed" or "refunded" or "cancelled") return Results.Json(new { error = "الطلب الهدف مقفول" }, statusCode: 400);
+    Db.Exec("UPDATE order_items SET order_id=@to WHERE order_id=@from", P(("@to", id), ("@from", fromId)));
+    Db.Exec("UPDATE orders SET status='cancelled', notes=COALESCE(notes,'')||' [مدموج في #'||@n||']' WHERE id=@from", P(("@n", dst["number"]), ("@from", fromId)));
+    if (src["table_id"] is not null) Db.Exec("UPDATE tables SET status='available' WHERE id=@id", P(("@id", src["table_id"])));
+    Recalc(id);
+    return Results.Json(new { ok = true, into = dst["number"] });
 });
 
 // ---------- kitchen ----------
@@ -315,6 +405,8 @@ api.MapPost("/tables/{id:long}/status", async (long id, HttpContext ctx) =>
 api.MapPost("/tables", async (HttpContext ctx) =>
 {
     var b = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
+    string tname = (b.TryGetProperty("name", out var tn) ? tn.GetString() ?? "" : "").Trim();
+    if (tname.Length == 0) return Results.Json(new { error = "اسم الطاولة مطلوب" }, statusCode: 400);
     long id = Db.Insert("INSERT INTO tables(name,seats,zone,status) VALUES(@n,@s,@z,'available')",
         P(("@n", b.GetProperty("name").GetString()), ("@s", b.TryGetProperty("seats", out var s) ? s.GetInt32() : 4),
           ("@z", b.TryGetProperty("zone", out var z) ? z.GetString() : "الصالة الرئيسية")));
@@ -353,6 +445,8 @@ api.MapPost("/shifts/{id:long}/close", async (long id, HttpContext ctx) =>
     double counted = b.TryGetProperty("counted_cash", out var c) ? c.GetDouble() : 0;
     var s = Db.One("SELECT * FROM shifts WHERE id=@id", P(("@id", id)));
     if (s is null) return Results.NotFound();
+    if (Convert.ToString(s["status"]) == "closed") return Results.Json(new { error = "الوردية مقفولة بالفعل" }, statusCode: 400);
+    if (counted < 0) return Results.Json(new { error = "الكاش الفعلي لا يكون سالب" }, statusCode: 400);
     double expected = ExpectedCash(id);
     Db.Exec("UPDATE shifts SET status='closed', closed_at=@t, counted_cash=@c, expected_cash=@e WHERE id=@id",
         P(("@t", Now()), ("@c", counted), ("@e", expected), ("@id", id)));
@@ -384,9 +478,9 @@ api.MapGet("/cash", () =>
     {
         shift = s,
         expected = ExpectedCash(id),
-        cash_sales = Db.Scalar("SELECT COALESCE(SUM(amount),0) FROM payments WHERE shift_id=@id AND method='cash'", P(("@id", id))),
-        card_sales = Db.Scalar("SELECT COALESCE(SUM(amount),0) FROM payments WHERE shift_id=@id AND method='card'", P(("@id", id))),
-        wallet_sales = Db.Scalar("SELECT COALESCE(SUM(amount),0) FROM payments WHERE shift_id=@id AND method='wallet'", P(("@id", id))),
+        cash_sales = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM payments WHERE shift_id=@id AND method='cash'", P(("@id", id))),
+        card_sales = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM payments WHERE shift_id=@id AND method='card'", P(("@id", id))),
+        wallet_sales = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM payments WHERE shift_id=@id AND method='wallet'", P(("@id", id))),
         moves = Db.Query("SELECT * FROM cash_moves WHERE shift_id=@id ORDER BY id DESC", P(("@id", id))),
         expenses = Db.Query("SELECT * FROM expenses ORDER BY id DESC LIMIT 40")
     });
@@ -414,6 +508,8 @@ api.MapGet("/categories", () => Results.Json(Db.Query("SELECT * FROM categories 
 api.MapPost("/categories", async (HttpContext ctx) =>
 {
     var b = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
+    string kname = (b.TryGetProperty("name", out var kn) ? kn.GetString() ?? "" : "").Trim();
+    if (kname.Length == 0) return Results.Json(new { error = "اسم القسم مطلوب" }, statusCode: 400);
     long id = Db.Insert("INSERT INTO categories(name,sort) VALUES(@n,(SELECT COALESCE(MAX(sort),0)+1 FROM categories))",
         P(("@n", b.GetProperty("name").GetString())));
     return Results.Json(new { id });
@@ -422,6 +518,9 @@ api.MapPost("/categories", async (HttpContext ctx) =>
 api.MapPost("/products", async (HttpContext ctx) =>
 {
     var b = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
+    string pname = (b.TryGetProperty("name", out var pn) ? pn.GetString() ?? "" : "").Trim();
+    if (pname.Length == 0) return Results.Json(new { error = "اسم الصنف مطلوب" }, statusCode: 400);
+    if (b.TryGetProperty("price", out var pp) && pp.GetDouble() < 0) return Results.Json(new { error = "السعر لا يكون سالب" }, statusCode: 400);
     long id = Db.Insert(@"INSERT INTO products(category_id,name,price,cost,available,prep_minutes,sold,sort)
         VALUES(@c,@n,@p,@co,1,@m,0,(SELECT COALESCE(MAX(sort),0)+1 FROM products))",
         P(("@c", b.GetProperty("category_id").GetInt64()), ("@n", b.GetProperty("name").GetString()),
@@ -488,27 +587,32 @@ api.MapGet("/reports", (string? from, string? to) =>
 {
     string f = string.IsNullOrEmpty(from) ? DateTime.Today.ToString("yyyy-MM-dd") : from;
     string t = string.IsNullOrEmpty(to) ? DateTime.Today.ToString("yyyy-MM-dd") : to;
+    if (!DateTime.TryParse(f, out var fd) || !DateTime.TryParse(t, out var td))
+        return Results.Json(new { error = "تاريخ غير صحيح" }, statusCode: 400);
+    if (fd > td) return Results.Json(new { error = "تاريخ البداية بعد النهاية" }, statusCode: 400);
+    if (td > DateTime.Today) td = DateTime.Today;
+    f = fd.ToString("yyyy-MM-dd"); t = td.ToString("yyyy-MM-dd");
     var args = P(("@f", f + " 00:00:00"), ("@t", t + " 23:59:59"));
-    var totals = Db.One(@"SELECT COUNT(*) AS orders, COALESCE(SUM(total),0) AS sales, COALESCE(SUM(discount),0) AS discount,
+    var totals = Db.One(@"SELECT COUNT(*) AS orders, COALESCE(SUM(total - COALESCE(refunded,0)),0) AS sales, COALESCE(SUM(discount),0) AS discount,
         COALESCE(SUM(service),0) AS service, COALESCE(SUM(tax),0) AS tax FROM orders
-        WHERE status IN ('paid','closed') AND paid_at BETWEEN @f AND @t", args);
+        WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t", args);
     return Results.Json(new
     {
         from = f, to = t, totals,
-        by_method = Db.Query(@"SELECT payment_method AS method, COUNT(*) AS count, SUM(total) AS amount FROM orders
-            WHERE status IN ('paid','closed') AND paid_at BETWEEN @f AND @t GROUP BY payment_method", args),
-        by_type = Db.Query(@"SELECT type, COUNT(*) AS count, SUM(total) AS amount FROM orders
-            WHERE status IN ('paid','closed') AND paid_at BETWEEN @f AND @t GROUP BY type", args),
-        by_hour = Db.Query(@"SELECT substr(paid_at,12,2) AS hour, COUNT(*) AS count, SUM(total) AS amount FROM orders
-            WHERE status IN ('paid','closed') AND paid_at BETWEEN @f AND @t GROUP BY hour ORDER BY hour", args),
+        by_method = Db.Query(@"SELECT payment_method AS method, COUNT(*) AS count, SUM(total - COALESCE(refunded,0)) AS amount FROM orders
+            WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t GROUP BY payment_method", args),
+        by_type = Db.Query(@"SELECT type, COUNT(*) AS count, SUM(total - COALESCE(refunded,0)) AS amount FROM orders
+            WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t GROUP BY type", args),
+        by_hour = Db.Query(@"SELECT substr(paid_at,12,2) AS hour, COUNT(*) AS count, SUM(total - COALESCE(refunded,0)) AS amount FROM orders
+            WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t GROUP BY hour ORDER BY hour", args),
         top_products = Db.Query(@"SELECT i.name, SUM(i.qty) AS qty, SUM(i.qty*i.unit_price) AS revenue
             FROM order_items i JOIN orders o ON o.id=i.order_id
-            WHERE o.status IN ('paid','closed') AND o.paid_at BETWEEN @f AND @t
+            WHERE o.status IN ('paid','closed','refunded') AND o.paid_at BETWEEN @f AND @t
             GROUP BY i.name ORDER BY revenue DESC LIMIT 8", args),
-        daily = Db.Query(@"SELECT substr(paid_at,1,10) AS day, COUNT(*) AS count, SUM(total) AS amount FROM orders
-            WHERE status IN ('paid','closed') AND paid_at BETWEEN @f AND @t GROUP BY day ORDER BY day", args),
-        expenses = Db.Scalar("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE created_at BETWEEN @f AND @t", args),
-        avg_ticket = Db.Scalar(@"SELECT COALESCE(AVG(total),0) FROM orders WHERE status IN ('paid','closed') AND paid_at BETWEEN @f AND @t", args)
+        daily = Db.Query(@"SELECT substr(paid_at,1,10) AS day, COUNT(*) AS count, SUM(total - COALESCE(refunded,0)) AS amount FROM orders
+            WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t GROUP BY day ORDER BY day", args),
+        expenses = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE created_at BETWEEN @f AND @t", args),
+        avg_ticket = Db.ScalarDouble(@"SELECT COALESCE(AVG(total),0) FROM orders WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t", args)
     });
 });
 
@@ -518,9 +622,9 @@ api.MapGet("/dashboard", () =>
     var args = P(("@f", today + " 00:00:00"), ("@t", today + " 23:59:59"));
     return Results.Json(new
     {
-        today_sales = Db.Scalar("SELECT COALESCE(SUM(total),0) FROM orders WHERE status IN ('paid','closed') AND paid_at BETWEEN @f AND @t", args),
-        today_orders = Db.Scalar("SELECT COUNT(*) FROM orders WHERE status IN ('paid','closed') AND paid_at BETWEEN @f AND @t", args),
-        avg_ticket = Db.Scalar("SELECT COALESCE(AVG(total),0) FROM orders WHERE status IN ('paid','closed') AND paid_at BETWEEN @f AND @t", args),
+        today_sales = Db.ScalarDouble("SELECT COALESCE(SUM(total - COALESCE(refunded,0)),0) FROM orders WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t", args),
+        today_orders = Db.Scalar("SELECT COUNT(*) FROM orders WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t", args),
+        avg_ticket = Db.ScalarDouble("SELECT COALESCE(AVG(total),0) FROM orders WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t", args),
         open_orders = Db.Scalar("SELECT COUNT(*) FROM orders WHERE status IN ('open','sent','ready','served')"),
         kitchen_queue = Db.Scalar("SELECT COUNT(*) FROM order_items WHERE status IN ('new','preparing')"),
         tables_busy = Db.Scalar("SELECT COUNT(*) FROM tables WHERE status='occupied'"),
@@ -529,7 +633,7 @@ api.MapGet("/dashboard", () =>
         top_products = Db.Query(@"SELECT i.name, SUM(i.qty) AS qty FROM order_items i JOIN orders o ON o.id=i.order_id
             WHERE o.paid_at BETWEEN @f AND @t GROUP BY i.name ORDER BY qty DESC LIMIT 5", args),
         hourly = Db.Query(@"SELECT substr(paid_at,12,2) AS hour, SUM(total) AS amount FROM orders
-            WHERE status IN ('paid','closed') AND paid_at BETWEEN @f AND @t GROUP BY hour ORDER BY hour", args),
+            WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t GROUP BY hour ORDER BY hour", args),
         recent = Db.Query(@"SELECT o.id,o.number,o.type,o.status,o.total,t.name AS table_name,o.created_at FROM orders o
             LEFT JOIN tables t ON t.id=o.table_id ORDER BY o.id DESC LIMIT 6"),
         shift = Shift(),
@@ -543,6 +647,8 @@ api.MapGet("/employees", () => Results.Json(Db.Query("SELECT * FROM employees OR
 api.MapPost("/employees", async (HttpContext ctx) =>
 {
     var b = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
+    string ename = (b.TryGetProperty("name", out var en) ? en.GetString() ?? "" : "").Trim();
+    if (ename.Length == 0) return Results.Json(new { error = "اسم الموظف مطلوب" }, statusCode: 400);
     long id = Db.Insert("INSERT INTO employees(name,role,phone,active,salary,shift_name) VALUES(@n,@r,@p,1,@s,@sh)",
         P(("@n", b.GetProperty("name").GetString()), ("@r", b.TryGetProperty("role", out var r) ? r.GetString() : "كاشير"),
           ("@p", b.TryGetProperty("phone", out var p) ? p.GetString() : ""),
@@ -566,6 +672,8 @@ api.MapGet("/customers", () => Results.Json(Db.Query(@"SELECT c.*,
 api.MapPost("/customers", async (HttpContext ctx) =>
 {
     var b = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
+    string cname = (b.TryGetProperty("name", out var cn) ? cn.GetString() ?? "" : "").Trim();
+    if (cname.Length == 0) return Results.Json(new { error = "اسم العميل مطلوب" }, statusCode: 400);
     long id = Db.Insert("INSERT INTO customers(name,phone,points,visits,total_spent,tier) VALUES(@n,@p,0,0,0,'منتظم')",
         P(("@n", b.GetProperty("name").GetString()), ("@p", b.TryGetProperty("phone", out var p) ? p.GetString() : "")));
     return Results.Json(new { id });
@@ -671,18 +779,64 @@ Dictionary<string, object?>? Shift() =>
 
 double ExpectedCash(long shiftId)
 {
-    double opening = Convert.ToDouble(Db.Scalar("SELECT COALESCE(SUM(amount),0) FROM cash_moves WHERE shift_id=@s AND kind='opening'", P(("@s", shiftId))));
-    double cash = Convert.ToDouble(Db.Scalar("SELECT COALESCE(SUM(amount),0) FROM payments WHERE shift_id=@s AND method='cash'", P(("@s", shiftId))));
-    double dep = Convert.ToDouble(Db.Scalar("SELECT COALESCE(SUM(amount),0) FROM cash_moves WHERE shift_id=@s AND kind='deposit'", P(("@s", shiftId))));
-    double wd = Convert.ToDouble(Db.Scalar("SELECT COALESCE(SUM(amount),0) FROM cash_moves WHERE shift_id=@s AND kind IN ('withdraw','expense')", P(("@s", shiftId))));
-    return opening + cash + dep - wd;
+    double opening = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM cash_moves WHERE shift_id=@s AND kind='opening'", P(("@s", shiftId)));
+    double cash = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM payments WHERE shift_id=@s AND method='cash'", P(("@s", shiftId)));
+    double dep = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM cash_moves WHERE shift_id=@s AND kind='deposit'", P(("@s", shiftId)));
+    double wd = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM cash_moves WHERE shift_id=@s AND kind IN ('withdraw','expense')", P(("@s", shiftId)));
+    return Math.Round(opening + cash + dep - wd, 2);
+}
+
+string? StockShortage(long productId, int qty)
+{
+    var rows = Db.Query(@"SELECT i.name, i.unit, i.qty AS available, ps.qty_per_unit
+        FROM product_stock ps JOIN inventory i ON i.id=ps.item_id
+        WHERE ps.product_id=@p AND ps.qty_per_unit > 0", P(("@p", productId)));
+    foreach (var r in rows)
+    {
+        double need = Convert.ToDouble(r["qty_per_unit"]) * qty;
+        double have = Convert.ToDouble(r["available"]);
+        if (need > have + 0.0001)
+            return $"المخزون مش كافي: {r["name"]} متاح {Math.Round(have, 2)} {r["unit"]} ومطلوب {Math.Round(need, 2)}";
+    }
+    return null;
+}
+
+void DeductStock(long orderId, long number)
+{
+    var lines = Db.Query(@"SELECT i.id AS item_id, SUM(ps.qty_per_unit * oi.qty) AS used
+        FROM order_items oi JOIN product_stock ps ON ps.product_id=oi.product_id JOIN inventory i ON i.id=ps.item_id
+        WHERE oi.order_id=@o AND ps.qty_per_unit > 0 GROUP BY i.id", P(("@o", orderId)));
+    foreach (var l in lines)
+    {
+        double used = Convert.ToDouble(l["used"]);
+        if (used <= 0) continue;
+        Db.Exec("UPDATE inventory SET qty = qty - @u WHERE id=@id", P(("@u", used), ("@id", l["item_id"])));
+        Db.Insert("INSERT INTO stock_moves(item_id,kind,qty,note,created_at) VALUES(@i,'out',@q,'بيع طلب #'||@n,@t)",
+            P(("@i", l["item_id"]), ("@q", Math.Round(used, 3)), ("@n", number), ("@t", Now())));
+    }
+}
+
+void RestoreStock(long orderId, long number)
+{
+    var lines = Db.Query(@"SELECT i.id AS item_id, SUM(ps.qty_per_unit * oi.qty) AS used
+        FROM order_items oi JOIN product_stock ps ON ps.product_id=oi.product_id JOIN inventory i ON i.id=ps.item_id
+        WHERE oi.order_id=@o AND ps.qty_per_unit > 0 GROUP BY i.id", P(("@o", orderId)));
+    foreach (var l in lines)
+    {
+        double used = Convert.ToDouble(l["used"]);
+        if (used <= 0) continue;
+        Db.Exec("UPDATE inventory SET qty = qty + @u WHERE id=@id", P(("@u", used), ("@id", l["item_id"])));
+        Db.Insert("INSERT INTO stock_moves(item_id,kind,qty,note,created_at) VALUES(@i,'in',@q,'استرجاع طلب #'||@n,@t)",
+            P(("@i", l["item_id"]), ("@q", Math.Round(used, 3)), ("@n", number), ("@t", Now())));
+    }
 }
 
 void Recalc(long orderId)
 {
     var o = Db.One("SELECT * FROM orders WHERE id=@id", P(("@id", orderId)));
     if (o is null) return;
-    double subtotal = Convert.ToDouble(Db.Scalar("SELECT COALESCE(SUM(qty*unit_price),0) FROM order_items WHERE order_id=@id", P(("@id", orderId))));
+    double subtotal = Db.ScalarDouble("SELECT COALESCE(SUM(qty*unit_price - COALESCE(discount,0)),0) FROM order_items WHERE order_id=@id", P(("@id", orderId)));
+    if (subtotal < 0) subtotal = 0;
     double discount = Convert.ToDouble(o["discount"]);
     double serviceRate = Num("service_rate") / 100.0;
     double taxRate = Num("tax_rate") / 100.0;

@@ -38,10 +38,43 @@ CREATE TABLE IF NOT EXISTS inventory(id INTEGER PRIMARY KEY AUTOINCREMENT, name 
   qty REAL DEFAULT 0, min_qty REAL DEFAULT 0, cost REAL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS stock_moves(id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER, kind TEXT, qty REAL DEFAULT 0,
   note TEXT DEFAULT '', created_at TEXT);
+CREATE TABLE IF NOT EXISTS product_stock(id INTEGER PRIMARY KEY AUTOINCREMENT, product_id INTEGER, item_id INTEGER, qty_per_unit REAL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS refunds(id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER, amount REAL DEFAULT 0, note TEXT, created_at TEXT);
 CREATE INDEX IF NOT EXISTS ix_orders_paid ON orders(paid_at);
 CREATE INDEX IF NOT EXISTS ix_items_order ON order_items(order_id);");
 
+        TryAlter(c, "ALTER TABLE order_items ADD COLUMN discount REAL DEFAULT 0");
+        TryAlter(c, "ALTER TABLE orders ADD COLUMN refunded REAL DEFAULT 0");
+        // existing databases: backfill the recipe mapping once
+        if (Scalar(c, "SELECT COUNT(*) FROM products") > 0 && Scalar(c, "SELECT COUNT(*) FROM product_stock") == 0)
+        {
+            var map = new (string product, string item, double qty)[]
+            {
+                ("برجر لحم","لحم بقري مفروم",0.18),("برجر لحم","دقيق",0.09),("برجر لحم","جبنة موزاريلا",0.03),
+                ("بيتزا فرن حطب","دقيق",0.22),("بيتزا فرن حطب","جبنة موزاريلا",0.12),("بيتزا فرن حطب","طماطم",0.10),
+                ("باستا طماطم","دقيق",0.15),("باستا طماطم","طماطم",0.12),
+                ("ساندويتش مشوي","دقيق",0.08),("ساندويتش مشوي","جبنة موزاريلا",0.04),
+                ("دجاج مشوي","دجاج",0.25),("ستيك ريب آي","لحم بقري مفروم",0.30),
+                ("قهوة مختصة","قهوة حبوب",0.018),("قهوة مختصة","لبن",0.05),
+                ("عصير برتقال فريش","سكر",0.02),("شاي بالنعناع","سكر",0.01),
+                ("ميلك شيك فانيليا","لبن",0.20),("ميلك شيك فانيليا","سكر",0.03),
+                ("تشيز كيك","دقيق",0.06),("تشيز كيك","سكر",0.04),("أم علي","لبن",0.15),("أم علي","سكر",0.04),
+                ("براوني بالشوكولاتة","شوكولاتة",0.05),("براوني بالشوكولاتة","دقيق",0.05),
+                ("بطاطس مقلية","بطاطس",0.20),("بطاطس مقلية","زيت قلي",0.03),
+                ("سلطة الموسم","طماطم",0.10),("حلقات بصل","بصل",0.12),("حلقات بصل","زيت قلي",0.03),
+                ("شوربة عدس","بصل",0.04),("شوربة عدس","زيت قلي",0.01)
+            };
+            foreach (var r in map)
+                Exec(c, $@"INSERT INTO product_stock(product_id,item_id,qty_per_unit)
+                    SELECT (SELECT id FROM products WHERE name='{r.product}' LIMIT 1),(SELECT id FROM inventory WHERE name='{r.item}' LIMIT 1),{r.qty.ToString(System.Globalization.CultureInfo.InvariantCulture)}
+                    WHERE EXISTS(SELECT 1 FROM products WHERE name='{r.product}') AND EXISTS(SELECT 1 FROM inventory WHERE name='{r.item}')");
+        }
         if (Scalar(c, "SELECT COUNT(*) FROM settings") == 0) Seed(c);
+    }
+
+    static void TryAlter(SqliteConnection c, string sql)
+    {
+        try { Exec(c, sql); } catch { }
     }
 
     static SqliteConnection Open()
@@ -131,6 +164,28 @@ CREATE INDEX IF NOT EXISTS ix_items_order ON order_items(order_id);");
             ("سكر","كجم",22,10,32),("بصل","كجم",13,8,14),("شوكولاتة","كجم",4,5,310) };
         foreach (var (n, u, q, m, cost) in inv)
             Exec(c, $"INSERT INTO inventory(name,unit,qty,min_qty,cost) VALUES('{n}','{u}',{q},{m},{cost})");
+
+        // product -> ingredient consumption (per sold unit)
+        var recipes = new (string product, string item, double qty)[]
+        {
+            ("برجر لحم","لحم بقري مفروم",0.18),("برجر لحم","دقيق",0.09),("برجر لحم","جبنة موزاريلا",0.03),
+            ("بيتزا فرن حطب","دقيق",0.22),("بيتزا فرن حطب","جبنة موزاريلا",0.12),("بيتزا فرن حطب","طماطم",0.10),
+            ("باستا طماطم","دقيق",0.15),("باستا طماطم","طماطم",0.12),
+            ("ساندويتش مشوي","دقيق",0.08),("ساندويتش مشوي","جبنة موزاريلا",0.04),
+            ("دجاج مشوي","دجاج",0.25),("ستيك ريب آي","لحم بقري مفروم",0.30),
+            ("قهوة مختصة","قهوة حبوب",0.018),("قهوة مختصة","لبن",0.05),
+            ("عصير برتقال فريش","سكر",0.02),("مياه معدنية","سكر",0.0),
+            ("شاي بالنعناع","سكر",0.01),("ميلك شيك فانيليا","لبن",0.20),("ميلك شيك فانيليا","سكر",0.03),
+            ("تشيز كيك","دقيق",0.06),("تشيز كيك","سكر",0.04),("أم علي","لبن",0.15),("أم علي","سكر",0.04),
+            ("براوني بالشوكولاتة","شوكولاتة",0.05),("براوني بالشوكولاتة","دقيق",0.05),
+            ("بطاطس مقلية","بطاطس",0.20),("بطاطس مقلية","زيت قلي",0.03),
+            ("سلطة الموسم","طماطم",0.10),("حلقات بصل","بصل",0.12),("حلقات بصل","زيت قلي",0.03),
+            ("شوربة عدس","بصل",0.04),("شوربة عدس","زيت قلي",0.01)
+        };
+        foreach (var r in recipes)
+            Exec(c, $@"INSERT INTO product_stock(product_id,item_id,qty_per_unit)
+                SELECT (SELECT id FROM products WHERE name='{r.product}' LIMIT 1),(SELECT id FROM inventory WHERE name='{r.item}' LIMIT 1),{r.qty.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+
 
         // historical paid orders over the last 14 days so reports and cash tell a story
         var rnd = new Random(20261223);
@@ -225,6 +280,16 @@ CREATE INDEX IF NOT EXISTS ix_items_order ON order_items(order_id);");
     {
         var rows = Query(sql, args);
         return rows.Count > 0 ? rows[0] : null;
+    }
+
+    public static double ScalarDouble(string sql, List<SqliteParameter>? args = null)
+    {
+        using var c = Conn();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = sql;
+        if (args is not null) foreach (var a in args) cmd.Parameters.Add(new SqliteParameter(a.ParameterName, a.Value));
+        var v = cmd.ExecuteScalar();
+        return v is null || v is DBNull ? 0 : Convert.ToDouble(v);
     }
 
     public static long Scalar(string sql, List<SqliteParameter>? args = null)
