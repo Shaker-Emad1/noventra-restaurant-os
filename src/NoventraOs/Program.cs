@@ -43,8 +43,12 @@ app.UseStaticFiles(new StaticFileOptions
     OnPrepareResponse = ctx =>
     {
         var h = ctx.Context.Response.Headers;
-        h["Cache-Control"] = "public,max-age=604800";
-        if (ctx.File.Name.EndsWith(".webp") || ctx.File.Name.EndsWith(".jpg") || ctx.File.Name.EndsWith(".png")) h["Cache-Control"] = "public,max-age=2592000,immutable";
+        if (ctx.File.Name.EndsWith(".html"))
+            h["Cache-Control"] = "no-cache, must-revalidate";
+        else if (ctx.File.Name.EndsWith(".webp") || ctx.File.Name.EndsWith(".jpg") || ctx.File.Name.EndsWith(".png"))
+            h["Cache-Control"] = "public,max-age=2592000,immutable";
+        else
+            h["Cache-Control"] = "public,max-age=604800";
     }
 });
 app.UseOutputCache();
@@ -131,6 +135,9 @@ api.MapPost("/orders", async (HttpContext ctx) =>
     var shift = Shift();
     if (shift is null) return Results.Json(new { error = "لازم تفتح وردية الأول" }, statusCode: 400);
     if (type != "dinein" && type != "takeaway" && type != "delivery") return Results.Json(new { error = "نوع طلب غير معروف" }, statusCode: 400);
+    if (type == "dinein" && tableId is null) return Results.Json(new { error = "طلب الصالة لازم يكون على طاولة" }, statusCode: 400);
+    if (tableId is not null && Db.Scalar("SELECT COUNT(*) FROM tables WHERE id=@t", P(("@t", tableId))) == 0)
+        return Results.Json(new { error = "الطاولة غير موجودة" }, statusCode: 400);
     if (tableId is not null)
     {
         long busy = Db.Scalar("SELECT COUNT(*) FROM orders WHERE table_id=@t AND status IN ('open','sent','ready','served')", P(("@t", tableId)));
@@ -146,6 +153,7 @@ api.MapPost("/orders", async (HttpContext ctx) =>
 
 api.MapPost("/orders/{id:long}/items", async (long id, HttpContext ctx) =>
 {
+    var gate = OrderGate(id); if (gate is not null) return gate;
     var b = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
     long productId = b.GetProperty("product_id").GetInt64();
     int qty = b.TryGetProperty("qty", out var q) ? Math.Max(1, q.GetInt32()) : 1;
@@ -168,6 +176,7 @@ api.MapPost("/orders/{id:long}/items", async (long id, HttpContext ctx) =>
 
 api.MapPatch("/orders/{id:long}/items/{itemId:long}", async (long id, long itemId, HttpContext ctx) =>
 {
+    var gate = OrderGate(id); if (gate is not null) return gate;
     var b = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
     if (b.TryGetProperty("qty", out var q))
     {
@@ -192,12 +201,14 @@ api.MapPatch("/orders/{id:long}/items/{itemId:long}", async (long id, long itemI
 
 api.MapDelete("/orders/{id:long}/items/{itemId:long}", (long id, long itemId) =>
 {
+    var gate = OrderGate(id); if (gate is not null) return gate;
     Db.Exec("DELETE FROM order_items WHERE id=@id AND order_id=@o", P(("@id", itemId), ("@o", id)));
     Recalc(id); return Results.Json(new { ok = true });
 });
 
 api.MapPost("/orders/{id:long}/discount", async (long id, HttpContext ctx) =>
 {
+    var gate = OrderGate(id); if (gate is not null) return gate;
     var b = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
     double d = b.TryGetProperty("discount", out var v) ? v.GetDouble() : 0;
     double itemsTotal = Db.ScalarDouble("SELECT COALESCE(SUM(qty*unit_price - COALESCE(discount,0)),0) FROM order_items WHERE order_id=@id", P(("@id", id)));
@@ -210,8 +221,10 @@ api.MapPost("/orders/{id:long}/discount", async (long id, HttpContext ctx) =>
 
 api.MapPost("/orders/{id:long}/send", (long id) =>
 {
+    var gate = OrderGate(id); if (gate is not null) return gate;
     var o = Db.One("SELECT * FROM orders WHERE id=@id", P(("@id", id)));
     if (o is null) return Results.NotFound();
+    if (Convert.ToString(o["status"]) != "open") return Results.Json(new { error = "الطلب مش مفتوح" }, statusCode: 400);
     if (Db.Scalar("SELECT COUNT(*) FROM order_items WHERE order_id=@id", P(("@id", id))) == 0)
         return Results.Json(new { error = "مفيش أصناف في الطلب" }, statusCode: 400);
     Db.Exec("UPDATE orders SET status='sent', sent_at=@now WHERE id=@id", P(("@now", Now()), ("@id", id)));
@@ -281,11 +294,17 @@ api.MapPost("/orders/{id:long}/refund", async (long id, HttpContext ctx) =>
     if (amount <= 0) return Results.Json(new { error = "مبلغ الاسترجاع لازم يكون أكبر من صفر" }, statusCode: 400);
     if (amount > left + 0.009) return Results.Json(new { error = "مبلغ الاسترجاع أكبر من المتبقي" }, statusCode: 400);
     string note = b.TryGetProperty("note", out var nv) ? nv.GetString() ?? "" : "";
-    var shift = Shift();
     string method = Db.One("SELECT method FROM payments WHERE order_id=@id AND amount > 0 ORDER BY id DESC LIMIT 1", P(("@id", id)))?["method"]?.ToString() ?? "cash";
+    // الاسترجاع يخص الوردية اللي البيع حصل فيها، مش الوردية اللي بنسترجع فيها.
+    object? origShift = o["shift_id"];
+    var curShift = Shift();
+    object? target = origShift is not null ? origShift : (curShift is null ? null : curShift["id"]);
+    bool targetClosed = false;
+    if (target is not null)
+        targetClosed = Convert.ToString(Db.One("SELECT status FROM shifts WHERE id=@id", P(("@id", target)))?["status"]) == "closed";
     Db.Insert("INSERT INTO refunds(order_id,amount,note,created_at) VALUES(@o,@a,@n,@now)", P(("@o", id), ("@a", amount), ("@n", note), ("@now", Now())));
     Db.Insert("INSERT INTO payments(order_id,shift_id,method,amount,received,created_at) VALUES(@o,@s,@m,@a,0,@now)",
-        P(("@o", id), ("@s", shift?["id"]), ("@m", method), ("@a", -amount), ("@now", Now())));
+        P(("@o", id), ("@s", target), ("@m", method), ("@a", -amount), ("@now", Now())));
     Db.Exec("UPDATE orders SET refunded=refunded+@a WHERE id=@id", P(("@a", amount), ("@id", id)));
     bool full = amount >= left - 0.009;
     if (full)
@@ -293,7 +312,16 @@ api.MapPost("/orders/{id:long}/refund", async (long id, HttpContext ctx) =>
         Db.Exec("UPDATE orders SET status='refunded' WHERE id=@id", P(("@id", id)));
         RestoreStock(id, Convert.ToInt64(o["number"]));
     }
-    return Results.Json(new { ok = true, refunded = refunded + amount, remaining = Math.Max(0, Math.Round(total - refunded - amount, 2)), full });
+    return Results.Json(new
+    {
+        ok = true,
+        refunded = refunded + amount,
+        remaining = Math.Max(0, Math.Round(total - refunded - amount, 2)),
+        full,
+        shift_id = target,
+        prior_shift = targetClosed,
+        note_msg = targetClosed ? "اتسجل كتعديل على وردية مقفولة، مش على الوردية الحالية" : "اتسجل على الوردية اللي البيع حصل فيها"
+    });
 });
 
 api.MapPost("/orders/{id:long}/close", (long id) =>
@@ -464,7 +492,9 @@ api.MapGet("/shifts/{id:long}/report", (long id) =>
         expected_cash = ExpectedCash(id),
         payments = Db.Query("SELECT method,COUNT(*) AS count,SUM(amount) AS amount FROM payments WHERE shift_id=@id GROUP BY method", P(("@id", id))),
         moves = Db.Query("SELECT * FROM cash_moves WHERE shift_id=@id ORDER BY id", P(("@id", id))),
-        orders = Db.Query("SELECT id,number,type,total,payment_method,paid_at FROM orders WHERE shift_id=@id AND status IN ('paid','closed') ORDER BY id", P(("@id", id))),
+        orders = Db.Query(@"SELECT o.id,o.number,o.type,o.status,o.total,o.payment_method,o.paid_at,t.name AS table_name
+            FROM orders o LEFT JOIN tables t ON t.id=o.table_id
+            WHERE o.shift_id=@id AND o.status IN ('paid','closed','refunded') ORDER BY o.id", P(("@id", id))),
         expenses = Db.Query("SELECT id,category,amount,note,created_at FROM expenses WHERE shift_id=@id ORDER BY id", P(("@id", id)))
     });
 });
@@ -480,6 +510,8 @@ api.MapGet("/cash", () =>
         shift = s,
         expected = ExpectedCash(id),
         cash_sales = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM payments WHERE shift_id=@id AND method='cash'", P(("@id", id))),
+        prior_refunds = Db.ScalarDouble(@"SELECT COALESCE(SUM(p.amount),0) FROM payments p JOIN shifts s2 ON s2.id=p.shift_id
+            WHERE p.amount<0 AND s2.status='closed' AND substr(p.created_at,1,10)=substr(@now,1,10)", P(("@now", Now()))),
         card_sales = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM payments WHERE shift_id=@id AND method='card'", P(("@id", id))),
         wallet_sales = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM payments WHERE shift_id=@id AND method='wallet'", P(("@id", id))),
         moves = Db.Query("SELECT * FROM cash_moves WHERE shift_id=@id ORDER BY id DESC", P(("@id", id))),
@@ -613,7 +645,7 @@ api.MapGet("/reports", (string? from, string? to) =>
         daily = Db.Query(@"SELECT substr(paid_at,1,10) AS day, COUNT(*) AS count, SUM(total - COALESCE(refunded,0)) AS amount FROM orders
             WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t GROUP BY day ORDER BY day", args),
         expenses = Db.ScalarDouble("SELECT COALESCE(SUM(amount),0) FROM expenses WHERE created_at BETWEEN @f AND @t", args),
-        avg_ticket = Db.ScalarDouble(@"SELECT COALESCE(AVG(total),0) FROM orders WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t", args)
+        avg_ticket = Db.ScalarDouble(@"SELECT COALESCE(SUM(total - COALESCE(refunded,0)),0)/NULLIF(COUNT(*),0) FROM orders WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t", args)
     });
 });
 
@@ -625,7 +657,7 @@ api.MapGet("/dashboard", () =>
     {
         today_sales = Db.ScalarDouble("SELECT COALESCE(SUM(total - COALESCE(refunded,0)),0) FROM orders WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t", args),
         today_orders = Db.Scalar("SELECT COUNT(*) FROM orders WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t", args),
-        avg_ticket = Db.ScalarDouble("SELECT COALESCE(AVG(total),0) FROM orders WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t", args),
+        avg_ticket = Db.ScalarDouble("SELECT COALESCE(SUM(total - COALESCE(refunded,0)),0)/NULLIF(COUNT(*),0) FROM orders WHERE status IN ('paid','closed','refunded') AND paid_at BETWEEN @f AND @t", args),
         open_orders = Db.Scalar("SELECT COUNT(*) FROM orders WHERE status IN ('open','sent','ready','served')"),
         kitchen_queue = Db.Scalar("SELECT COUNT(*) FROM order_items WHERE status IN ('new','preparing')"),
         tables_busy = Db.Scalar("SELECT COUNT(*) FROM tables WHERE status='occupied'"),
@@ -689,6 +721,10 @@ api.MapGet("/deliveries", () => Results.Json(Db.Query(@"SELECT o.id,o.number,o.s
 api.MapPost("/deliveries/{id:long}", async (long id, HttpContext ctx) =>
 {
     var b = await JsonSerializer.DeserializeAsync<JsonElement>(ctx.Request.Body);
+    var ord = Db.One("SELECT status FROM orders WHERE id=@id", P(("@id", id)));
+    if (ord is null) return Results.NotFound();
+    string ost = Convert.ToString(ord["status"]) ?? "";
+    if (ost is "closed" or "cancelled" or "refunded") return Results.Json(new { error = "الطلب مقفول، مينفعش يتعيّن عليه دليفري" }, statusCode: 400);
     if (b.TryGetProperty("driver_id", out var d))
         Db.Exec("UPDATE orders SET driver_id=@d WHERE id=@id", P(("@d", d.ValueKind == JsonValueKind.Null ? null : d.GetInt64()), ("@id", id)));
     if (b.TryGetProperty("status", out var s))
@@ -832,6 +868,15 @@ void RestoreStock(long orderId, long number)
     }
 }
 
+IResult? OrderGate(long orderId)
+{
+    var o = Db.One("SELECT status FROM orders WHERE id=@id", P(("@id", orderId)));
+    if (o is null) return Results.NotFound();
+    string st = Convert.ToString(o["status"]) ?? "";
+    if (st != "open" && st != "sent") return Results.Json(new { error = "الطلب مقفول، مينفعش يتعدل" }, statusCode: 400);
+    return null;
+}
+
 void Recalc(long orderId)
 {
     var o = Db.One("SELECT * FROM orders WHERE id=@id", P(("@id", orderId)));
@@ -844,7 +889,7 @@ void Recalc(long orderId)
     double net = Math.Max(0, subtotal - discount);
     double service = Math.Round(net * serviceRate, 2);
     double tax = Math.Round((net + service) * taxRate, 2);
-    double total = Math.Round(net + service + tax, 2);
+    double total = Math.Round(net + service + tax, 0, MidpointRounding.AwayFromZero);
     Db.Exec("UPDATE orders SET subtotal=@s,service=@sv,tax=@tx,total=@t WHERE id=@id",
         P(("@s", subtotal), ("@sv", service), ("@tx", tax), ("@t", total), ("@id", orderId)));
 }

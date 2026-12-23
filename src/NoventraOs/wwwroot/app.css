@@ -32,6 +32,7 @@ svg.i{width:24px;height:24px;stroke-width:2;flex:0 0 auto}
 .brand b{font-family:"Manrope",sans-serif;font-size:19px;letter-spacing:.12em;line-height:1;display:block}
 .brand small{display:block;font-size:12px;font-weight:800;color:var(--cream);margin-top:4px;letter-spacing:.02em}
 .nav-label{font-size:12px;font-weight:800;color:var(--muted-on-olive);padding:12px 10px 4px;letter-spacing:.04em}
+.nav-btn span.lbl-short{display:none}
 .nav-btn{display:flex;align-items:center;gap:11px;padding:11px 12px;border-radius:14px;font-weight:800;font-size:15px;
   color:var(--cream-pale);text-align:start;transition:.22s var(--ease);width:100%}
 .nav-btn:hover{background:rgba(232,195,158,.16)}
@@ -238,15 +239,20 @@ tbody tr:hover{background:rgba(232,195,158,.24)}
   .g3{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media(max-width:760px){
-  .pos .cart{order:2}
-  .pos > .grid{order:1}
+  .pos.has-order .cart{order:2}
+  .pos.has-order > .grid{order:1}
+  .pos:not(.has-order) .cart{order:0}
+  .pos:not(.has-order) > .grid{order:1}
   .topbar .pill.olive{display:none}
   .shell{grid-template-columns:minmax(0,1fr)}
   .rail{position:fixed;bottom:0;top:auto;left:0;right:0;height:auto;flex-direction:row;gap:2px;
     padding:6px 6px calc(6px + env(safe-area-inset-bottom));z-index:40;overflow-x:auto;overflow-y:hidden}
   .brand,.nav-label,.rail-foot{display:none}
-  .nav-btn{flex-direction:column;gap:3px;font-size:10.5px;padding:8px 6px;border-radius:12px;min-width:62px;justify-content:center;text-align:center}
-  .nav-btn span{display:block;font-size:10px;font-weight:800}
+  .nav-btn{flex-direction:column;gap:3px;font-size:10.5px;padding:7px 5px;border-radius:12px;min-width:66px;justify-content:center;text-align:center}
+  .nav-btn span.lbl-full{display:none}
+  .nav-btn span.lbl-short{display:block;font-size:10px;font-weight:800;line-height:1.15;white-space:nowrap;text-align:center}
+  .rail{overflow-y:visible}
+  .main{padding-bottom:96px}
   .nav-btn svg.i{width:19px;height:19px}
   .main{padding-bottom:74px}
   .topbar{padding:11px 14px;gap:9px;flex-wrap:wrap}

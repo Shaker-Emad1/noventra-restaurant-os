@@ -45,6 +45,11 @@ CREATE INDEX IF NOT EXISTS ix_items_order ON order_items(order_id);");
 
         TryAlter(c, "ALTER TABLE order_items ADD COLUMN discount REAL DEFAULT 0");
         TryAlter(c, "ALTER TABLE orders ADD COLUMN refunded REAL DEFAULT 0");
+        // repair: refund payments used to be booked on whichever shift was open at refund time.
+        // A refund belongs to the shift that took the sale.
+        TryAlter(c, "UPDATE payments SET shift_id=(SELECT o.shift_id FROM orders o WHERE o.id=payments.order_id) " +
+                    "WHERE amount<0 AND order_id IS NOT NULL AND (SELECT o.shift_id FROM orders o WHERE o.id=payments.order_id) IS NOT NULL " +
+                    "AND shift_id IS NOT (SELECT o.shift_id FROM orders o WHERE o.id=payments.order_id)");
         // existing databases: backfill the recipe mapping once
         if (Scalar(c, "SELECT COUNT(*) FROM products") > 0 && Scalar(c, "SELECT COUNT(*) FROM product_stock") == 0)
         {

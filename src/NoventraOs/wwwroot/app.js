@@ -59,20 +59,20 @@ const ICONS = {
 const icon = (name, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg>`;
 
 const SCREENS = [
-  { id: 'pos', title: 'نقطة البيع', icon: 'pos', group: 'التشغيل اليومي' },
-  { id: 'dashboard', title: 'لوحة المالك', icon: 'dash', group: 'التشغيل اليومي' },
-  { id: 'floor', title: 'الصالة والطاولات', icon: 'floor', group: 'التشغيل اليومي' },
-  { id: 'shift', title: 'خط الوردية', icon: 'shift', group: 'التشغيل اليومي' },
-  { id: 'orders', title: 'الطلبات', icon: 'orders', group: 'التشغيل اليومي' },
-  { id: 'kitchen', title: 'شاشة المطبخ', icon: 'kitchen', group: 'التشغيل اليومي' },
-  { id: 'menu', title: 'إدارة المنيو', icon: 'menu', group: 'الإدارة والمال' },
-  { id: 'inventory', title: 'المخزون', icon: 'inv', group: 'الإدارة والمال' },
-  { id: 'reports', title: 'التقارير والتحليلات', icon: 'reports', group: 'الإدارة والمال' },
-  { id: 'staff', title: 'الموظفون', icon: 'staff', group: 'الإدارة والمال' },
-  { id: 'cash', title: 'الخزنة والمالية', icon: 'cash', group: 'الإدارة والمال' },
-  { id: 'customers', title: 'العملاء والولاء', icon: 'customers', group: 'العملاء والنظام' },
-  { id: 'delivery', title: 'التوصيل', icon: 'delivery', group: 'العملاء والنظام' },
-  { id: 'settings', title: 'الإعدادات', icon: 'settings', group: 'العملاء والنظام' }
+  { id: 'pos', title: 'نقطة البيع', short: 'البيع', icon: 'pos', group: 'التشغيل اليومي' },
+  { id: 'dashboard', title: 'لوحة المالك', short: 'المالك', icon: 'dash', group: 'التشغيل اليومي' },
+  { id: 'floor', title: 'الصالة والطاولات', short: 'الطاولات', icon: 'floor', group: 'التشغيل اليومي' },
+  { id: 'shift', title: 'خط الوردية', short: 'الوردية', icon: 'shift', group: 'التشغيل اليومي' },
+  { id: 'orders', title: 'الطلبات', short: 'الطلبات', icon: 'orders', group: 'التشغيل اليومي' },
+  { id: 'kitchen', title: 'شاشة المطبخ', short: 'المطبخ', icon: 'kitchen', group: 'التشغيل اليومي' },
+  { id: 'menu', title: 'إدارة المنيو', short: 'المنيو', icon: 'menu', group: 'الإدارة والمال' },
+  { id: 'inventory', title: 'المخزون', short: 'المخزون', icon: 'inv', group: 'الإدارة والمال' },
+  { id: 'reports', title: 'التقارير والتحليلات', short: 'التقارير', icon: 'reports', group: 'الإدارة والمال' },
+  { id: 'staff', title: 'الموظفون', short: 'الموظفين', icon: 'staff', group: 'الإدارة والمال' },
+  { id: 'cash', title: 'الخزنة والمالية', short: 'الخزنة', icon: 'cash', group: 'الإدارة والمال' },
+  { id: 'customers', title: 'العملاء والولاء', short: 'العملاء', icon: 'customers', group: 'العملاء والنظام' },
+  { id: 'delivery', title: 'التوصيل', short: 'التوصيل', icon: 'delivery', group: 'العملاء والنظام' },
+  { id: 'settings', title: 'الإعدادات', short: 'الإعدادات', icon: 'settings', group: 'العملاء والنظام' }
 ];
 
 function renderRail(active) {
@@ -80,7 +80,7 @@ function renderRail(active) {
   let lastGroup = '';
   for (const s of SCREENS) {
     if (s.group !== lastGroup) { html += `<div class="nav-label">${s.group}</div>`; lastGroup = s.group; }
-    html += `<a class="nav-btn ${s.id === active ? 'active' : ''}" href="#${s.id}">${icon(s.icon)}<span>${s.title}</span></a>`;
+    html += `<a class="nav-btn ${s.id === active ? 'active' : ''}" href="#${s.id}">${icon(s.icon)}<span class="lbl-full">${s.title}</span><span class="lbl-short">${s.short}</span></a>`;
   }
   html += `<div class="rail-foot">${esc(BOOT?.restaurant || '')}<br>${esc(BOOT?.branch || '')}</div>`;
   $('#rail').innerHTML = html;
@@ -107,6 +107,7 @@ async function go(id, opts = {}) {
   const screen = SCREENS.find(s => s.id === id) || SCREENS[0];
   CURRENT = screen.id;
   if (location.hash !== '#' + screen.id) history.replaceState(null, '', '#' + screen.id);
+  try { await refreshBoot(); } catch (e) { }
   renderRail(screen.id);
   renderTopbar(screen);
   const view = $('#view');
@@ -186,6 +187,8 @@ VIEWS.pos = async (view) => {
 
   const drawCart = async () => {
     const box = $('#cart');
+    const posRoot = document.querySelector('.pos');
+    if (posRoot) posRoot.classList.toggle('has-order', !!posState.orderId);
     const bar = $('#m-cart');
     if (bar) {
       if (posState.orderId && posState.order) {
@@ -217,6 +220,7 @@ VIEWS.pos = async (view) => {
     const o = posState.order;
     if (!o) return;
     const items = o.items || [];
+    const due = Math.max(0, Math.round((Number(o.total) || 0) - (Number(o.paid) || 0)));
     box.innerHTML = `
       <div class="row" style="justify-content:space-between">
         <b style="font-size:19px">طلب #${num(o.number)}</b>
@@ -238,35 +242,74 @@ VIEWS.pos = async (view) => {
       </div>
       <div class="totals">
         <div><span>المجموع</span><span class="num">${money(o.subtotal)} ج.م</span></div>
+        ${(o.discount || 0) > 0 ? `<div><span>خصم</span><span class="num">− ${money(o.discount)} ج.م</span></div>` : ''}
         <div><span>خدمة ${num(BOOT.service_rate)}%</span><span class="num">${money(o.service)} ج.م</span></div>
         <div><span>ضريبة ${num(BOOT.tax_rate)}%</span><span class="num">${money(o.tax)} ج.م</span></div>
         <div class="grand"><span>الإجمالي</span><span class="num">${money(o.total)} ج.م</span></div>
+      </div>
+      <div class="field"><label>خصم على الفاتورة (ج.م)</label>
+        <div class="row" style="gap:6px">
+          <input class="input" id="disc" inputmode="decimal" value="${o.discount ? money(o.discount) : ''}" placeholder="0" style="flex:1">
+          <button class="btn sm olive" id="disc-apply">تطبيق</button>
+          <button class="btn sm ghost-ink" data-discpct="10">10%</button>
+          <button class="btn sm ghost-ink" data-discpct="100">100%</button>
+        </div>
       </div>
       <div class="pay-grid">
         <button class="pay ${posState.method === 'cash' ? 'active' : ''}" data-method="cash">كاش</button>
         <button class="pay ${posState.method === 'card' ? 'active' : ''}" data-method="card">كارت</button>
         <button class="pay ${posState.method === 'wallet' ? 'active' : ''}" data-method="wallet">محفظة</button>
       </div>
-      <div class="field"><label>المبلغ المستلم</label><input class="input" id="received" inputmode="decimal" value="${esc(posState.received)}" placeholder="${Math.round(o.total)}"></div>
+      <div class="field"><label>المبلغ اللي هيتحصّل دلوقتي</label><input class="input" id="pay-amount" inputmode="decimal" value="${Math.round(due)}" placeholder="${Math.round(due)}"></div>
+      <div class="field"><label>المستلم من العميل</label><input class="input" id="received" inputmode="decimal" value="${esc(posState.received)}" placeholder="${Math.round(due)}"></div>
       <div class="row" style="justify-content:space-between"><span class="hint muted">الباقي للعميل</span><b class="num" id="change">0</b></div>
+      <div class="hint" id="pay-msg" style="color:var(--wine);font-weight:900;display:none"></div>
       <div class="grid g2" style="gap:8px">
-        <button class="btn olive" id="send-kitchen" ${items.length ? '' : 'disabled'}>ابعت للمطبخ</button>
+        <button class="btn olive" id="send-kitchen" ${items.length && o.status === 'open' ? '' : 'disabled'}>${o.status === 'open' ? 'ابعت للمطبخ' : 'اتبعته للمطبخ'}</button>
         <button class="btn cream" id="hold">علّق الطلب</button>
       </div>
-      <button class="btn wine block big" id="pay-now" ${items.length ? '' : 'disabled'}>ادفع دلوقتي · ${money(o.total)}</button>
-      ${(o.paid || 0) > 0 ? `<div class="hint muted">مدفوع جزئيًا: ${money(o.paid)} من ${money(o.total)} · المتبقي ${money(o.total - o.paid)}</div>` : ''}
+      <button class="btn wine block big" id="pay-now" ${items.length ? '' : 'disabled'}>تحصيل <span id="pay-lbl">${money(due)}</span> ج.م</button>
+      ${(o.paid || 0) > 0 ? `<div class="hint muted">مدفوع جزئيًا: ${money(o.paid)} من ${money(o.total)} · المتبقي ${money(due)} — اختار طريقة دفع تانية وكمّل الباقي.</div>` : ''}
       <button class="btn sm ghost-ink" id="cancel-order">إلغاء الطلب</button>`;
 
     $$('#cart [data-method]').forEach(b => b.onclick = () => { posState.method = b.dataset.method; drawCart(); });
     $$('#cart [data-inc]').forEach(b => b.onclick = () => changeQty(Number(b.dataset.inc), 1));
     $$('#cart [data-dec]').forEach(b => b.onclick = () => changeQty(Number(b.dataset.dec), -1));
     const rec = $('#received');
+    const amt = $('#pay-amount');
+    const payBtn = $('#pay-now');
     const upd = () => {
+      const a = Math.max(0, Number(amt.value || 0));
       const v = Number(rec.value || 0);
       posState.received = rec.value;
-      $('#change').textContent = v > o.total ? money(v - o.total) : '0';
+      $('#change').textContent = v > a ? money(v - a) : '0';
+      const lbl = $('#pay-lbl');
+      if (lbl) lbl.textContent = money(a);
+      const msg = $('#pay-msg');
+      let text = '';
+      if (a <= 0) text = 'اكتب المبلغ المطلوب تحصيله.';
+      else if (a > due + 0.009) text = `المبلغ أكبر من المتبقي (${Math.round(due)} ج.م).`;
+      else if (posState.method === 'cash' && v > 0 && v < a) text = `المستلم أقل من المطلوب بـ ${Math.round(a - v)} ج.م. كمّل المبلغ أو اختار طريقة دفع تانية.`;
+      msg.style.display = text ? 'block' : 'none';
+      msg.textContent = text;
+      if (payBtn) payBtn.disabled = !!text || !(o.items || []).length;
     };
-    rec.oninput = upd; upd();
+    rec.oninput = upd; amt.oninput = upd; upd();
+
+    const applyDiscount = async (d) => {
+      try {
+        await api(`/orders/${o.id}/discount`, { method: 'POST', body: { discount: Math.round(Number(d) * 100) / 100 } });
+        toast(Number(d) > 0 ? `اتطبق خصم ${Math.round(d)} ج.م` : 'اتشال الخصم');
+        await loadOrder();
+      } catch (e) { toast(e.message, true); }
+    };
+    $('#disc-apply').onclick = () => applyDiscount(Number($('#disc').value || 0));
+    $$('#cart [data-discpct]').forEach(b => b.onclick = () => {
+      const pct = Number(b.dataset.discpct);
+      const base = Number(o.subtotal || 0);
+      if (pct >= 100) { toast('الخصم لازم يقل عن مجموع الأصناف', true); return; }
+      applyDiscount(Math.floor(base * pct) / 100);
+    });
     $('#send-kitchen').onclick = async () => {
       try { await api(`/orders/${o.id}/send`, { method: 'POST' }); toast('الطلب راح المطبخ'); await loadOrder(); }
       catch (e) { toast(e.message, true); }
@@ -274,9 +317,16 @@ VIEWS.pos = async (view) => {
     $('#hold').onclick = () => { posState.orderId = null; posState.order = null; drawCart(); toast('الطلب محفوظ ومفتوح، تقدر ترجع له من الطلبات'); };
     $('#pay-now').onclick = async () => {
       try {
-        const r = await api(`/orders/${o.id}/pay`, { method: 'POST', body: { method: posState.method, received: Number(posState.received || o.total) } });
+        const part = Math.max(0, Number(($('#pay-amount') || {}).value || due));
+        const r = await api(`/orders/${o.id}/pay`, { method: 'POST', body: { method: posState.method, amount: part, received: Number(posState.received || part) } });
+        posState.received = '';
+        if (!r.complete) {
+          toast(`اتحصّل ${Math.round(part)} ج.م · فاضل ${Math.round(r.remaining)} ج.م`);
+          await loadOrder();
+          return;
+        }
         toast(`تم الدفع · الباقي ${Math.round(r.change)} ج.م`);
-        posState.orderId = null; posState.order = null; posState.received = '';
+        posState.orderId = null; posState.order = null;
         await refreshBoot(); drawGrid();
         view.querySelector('#pos-tables').innerHTML = BOOT.tables.map(t => `<button class="pill ${posState.tableId === t.id ? 'cream' : 'ghost'}" data-table="${t.id}" style="justify-content:center">${esc(t.name)} · ${num(t.seats)}</button>`).join('');
         drawCart();
@@ -359,7 +409,7 @@ function grad(cat) {
   };
   return map[cat] || 'linear-gradient(135deg,#3F4A2A,#2E371F)';
 }
-const statusLabel = (s) => ({ open: 'مفتوح', sent: 'في المطبخ', ready: 'جاهز', served: 'اتقدم', paid: 'مدفوع', closed: 'مقفول', cancelled: 'ملغي' }[s] || s);
+const statusLabel = (s) => ({ open: 'مفتوح', sent: 'في المطبخ', ready: 'جاهز', served: 'اتقدم', paid: 'مدفوع', closed: 'مقفول', cancelled: 'ملغي', refunded: 'مسترجع' }[s] || s);
 const typeLabel = (t) => ({ dinein: 'صالة', takeaway: 'تيك أواي', delivery: 'دليفري' }[t] || t);
 
 // ---------------- OWNER DASHBOARD ----------------
@@ -417,6 +467,8 @@ VIEWS.floor = async (view) => {
       <span class="pill olive">${icon('floor')} ${num(tables.length)} طاولة</span>
       <span class="pill cream">${num(tables.filter(t => t.status === 'occupied').length)} مشغولة</span>
       <span class="pill ghost">${num(tables.filter(t => t.status === 'available').length)} فاضية</span>
+      <span class="pill ghost">${num(tables.filter(t => t.status === 'cleaning').length)} محتاجة تنظيف</span>
+      <span class="pill ghost">${num(tables.filter(t => t.status === 'reserved').length)} محجوزة</span>
       <div class="spacer"></div>
       <button class="btn cream sm" id="add-table">+ طاولة جديدة</button>
     </div>
@@ -500,7 +552,7 @@ async function modalOrder(id) {
         $('#rf-go', mm).onclick = async () => {
           try {
             const r = await api(`/orders/${id}/refund`, { method: 'POST', body: { amount: Number($('#rf-amount', mm).value), note: $('#rf-note', mm).value } });
-            closeModal(); toast(r.full ? 'اتسترجع بالكامل' : 'اتسجّل استرجاع ' + Math.round(r.refunded) + ' ج.م'); go(CURRENT);
+            closeModal(); toast((r.full ? 'اتسترجع بالكامل' : 'اتسجّل استرجاع ' + Math.round(r.refunded) + ' ج.م') + (r.prior_shift ? ' على وردية مقفولة' : '')); go(CURRENT);
           } catch (e) { toast(e.message, true); }
         };
       });
@@ -894,7 +946,10 @@ VIEWS.cash = async (view) => {
     </div>
     <div class="panel ${c.shift.status === 'closed' ? 'olive' : 'cream'}">
       <h2>${icon('shift')} تسوية الوردية</h2>
-      <div class="hint">المتوقع: <b class="num">${money(c.expected)}</b> ج.م · الفعلي: <b class="num">${c.shift.counted_cash != null ? money(c.shift.counted_cash) : 'لسه'}</b> ج.م${c.shift.counted_cash != null ? ` · الفرق: <b class="num">${money(diff)}</b> ج.م` : ''}</div>
+      ${(c.prior_refunds || 0) < 0 ? `<div class="hint muted">استرجاعات على ورديات مقفولة النهارده: <b class="num">${money(Math.abs(c.prior_refunds))}</b> ج.م — مسجلة كتعديل على تقفيلة سابقة، مش بتخصم من الوردية الحالية.</div>` : ''}
+      <div class="hint">${c.shift.counted_cash != null
+        ? `المتوقع: <b class="num">${money(c.expected)}</b> ج.م · الفعلي: <b class="num">${money(c.shift.counted_cash)}</b> ج.م · الفرق: <b class="num">${money(diff)}</b> ج.م`
+        : `المتوقع: <b class="num">${money(c.expected)}</b> ج.م · الكاش الفعلي بيتسجل وقت قفل الوردية`}</div>
       ${c.shift.status === 'open' ? `<button class="btn wine" style="margin-top:12px" id="c-close">اقفل الوردية وعدّل الفعلي</button>` : ''}
     </div>`;
   $$('[data-kind]').forEach(b => b.onclick = () => modal(`<h2>${b.dataset.kind === 'deposit' ? 'إيداع' : b.dataset.kind === 'withdraw' ? 'سحب' : 'مصروف'}</h2>
