@@ -51,12 +51,15 @@ function toast(msg, isErr = false) {
 
 function modal(html, onMount) {
   const root = $('#modal-root');
-  root.innerHTML = `<div class="overlay"><div class="modal">${html}</div></div>`;
+  root.innerHTML = `<div class="overlay"><div class="modal"><button class="close" type="button" id="modal-x" aria-label="قفل" title="قفل">✕</button>${html}</div></div>`;
   const overlay = $('.overlay', root);
   overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(); });
+  const x = $('#modal-x', root);
+  if (x) x.onclick = closeModal;
   if (onMount) onMount($('.modal', root));
 }
 function closeModal() { $('#modal-root').innerHTML = ''; }
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('#modal-root') && $('#modal-root').innerHTML) closeModal(); });
 
 const ICONS = {
   pos: '<path d="M3 9h18M6 3h12a1 1 0 0 1 1 1v16H5V4a1 1 0 0 1 1-1Z"/><path d="M9 13h6"/>',
@@ -241,9 +244,12 @@ VIEWS.pos = async (view) => {
     const items = o.items || [];
     const due = Math.max(0, Math.round((Number(o.total) || 0) - (Number(o.paid) || 0)));
     box.innerHTML = `
-      <div class="row" style="justify-content:space-between">
+      <div class="row" style="justify-content:space-between;align-items:center">
         <b style="font-size:19px">طلب #${num(o.number)}</b>
-        <span class="chip ${o.status === 'open' ? 'cream' : 'olive'}">${statusLabel(o.status)}</span>
+        <span class="row" style="gap:8px;align-items:center">
+          <span class="chip ${o.status === 'open' ? 'cream' : 'olive'}">${statusLabel(o.status)}</span>
+          <button class="cart-x" id="cart-close" type="button" aria-label="اقفل تفاصيل الطلب" title="اقفل">✕</button>
+        </span>
       </div>
       <div class="hint muted">${o.table_name ? esc(o.table_name) + ' · ' : ''}${typeLabel(o.type)}${o.customer_name ? ' · ' + esc(o.customer_name) : ''}</div>
       <div class="receipt-lines">
@@ -291,7 +297,8 @@ VIEWS.pos = async (view) => {
       </div>
       <button class="btn wine block big" id="pay-now" ${items.length ? '' : 'disabled'}>تحصيل <span id="pay-lbl">${money(due)}</span> ج.م</button>
       ${(o.paid || 0) > 0 ? `<div class="hint muted">مدفوع جزئيًا: ${money(o.paid)} من ${money(o.total)} · المتبقي ${money(due)} — اختار طريقة دفع تانية وكمّل الباقي.</div>` : ''}
-      <button class="btn sm ghost-ink" id="cancel-order">إلغاء الطلب</button>`;
+      <button class="btn cream block sm" id="cart-dismiss">إغلاق</button>
+      <button class="btn sm ghost-ink" id="cancel-order" style="justify-self:start">إلغاء الطلب</button>`;
 
     $$('#cart [data-method]').forEach(b => b.onclick = () => { posState.method = b.dataset.method; drawCart(); });
     $$('#cart [data-inc]').forEach(b => b.onclick = () => changeQty(Number(b.dataset.inc), 1));
@@ -349,6 +356,11 @@ VIEWS.pos = async (view) => {
       catch (e) { toast(e.message, true); }
     };
     $('#hold').onclick = () => { posState.orderId = null; posState.order = null; drawCart(); toast('الطلب محفوظ ومفتوح، تقدر ترجع له من الطلبات'); };
+    const dismiss = () => { posState.orderId = null; posState.order = null; drawCart(); toast('الطلب مفتوح زي ما هو — تقدر ترجع له من الطلبات'); };
+    const cartX = $('#cart-close');
+    if (cartX) cartX.onclick = dismiss;
+    const cartDismiss = $('#cart-dismiss');
+    if (cartDismiss) cartDismiss.onclick = dismiss;
     $('#pay-now').onclick = async () => {
       try {
         const part = Math.max(0, Number(($('#pay-amount') || {}).value || due));
